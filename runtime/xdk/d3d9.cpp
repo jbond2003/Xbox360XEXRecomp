@@ -1672,6 +1672,17 @@ HLE_FUNC(D3D_WaitForGpu) {
 HLE_FUNC(D3D_SubmitIndirect) { return 0; }
 #endif
 
+#ifdef SUB_D3DDevice_InsertCallback
+// (device, type, callback, context): the library writes the callback into the command ring, and the GPU's interrupt
+// runs it once the commands before it are done. Nothing reads the ring and a draw is the host's as it is made, so
+// the commands before it are done already and the callback runs here: a title that counts what it has in flight
+// (a movie player's frames) must never see the count stand.
+HLE_FUNC(D3DDevice_InsertCallback) {
+    if (a[2]) CallGuest(ctx, a[2], {a[3]});
+    return 0;
+}
+#endif
+
 #ifdef SUB_D3D_InterruptHandler
 PPC_EXTERN_FUNC(GUEST_ORIG(D3D_InterruptHandler));
 

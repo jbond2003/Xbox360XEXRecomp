@@ -885,26 +885,48 @@ HLE_FUNC(XAudioUnregisterEffects) { return kOk; }
 
 // Voices
 
+#if defined(SUB_XAudioCreateSourceVoice) || defined(SUB_XAudioSourceVoice_SetFormat)
+// the source format a voice's init starts with: the sample type, then channels and rate, or the XMA streams
+static uint32_t ReadFormat(Voice& v, uint32_t format) {
+    v.type = R8(format + kSourceType);
+    v.xma.reset();
+    if (v.type == kTypePcm || v.type == kTypePcm8 || v.type == kTypeFloat) {
+        v.channels = R8(format + kPcmChannels);
+        v.rate = R32(format + kPcmRate);
+    } else if (v.type == kTypeXma) {
+        v.channels = XmaChannels(format);
+        v.rate = R32(format + kXmaStream);
+        if (!v.channels || v.channels > kMaxChannels) return kInvalidArg;
+        v.xma = std::make_unique<audio::XmaDecoder>(v.rate, v.channels);
+    } else {
+        LOGE("xaudio: source voice type %u not understood", v.type);
+        return kInvalidArg;
+    }
+    if (!v.channels || v.channels > kMaxChannels || !v.rate) return kInvalidArg;
+    return kOk;
+}
+#endif
+
+#ifdef SUB_XAudioSourceVoice_SetFormat
+// (voice, format): a voice between streams takes the format of the next one, as its init gave the first
+HLE_FUNC(XAudioSourceVoice_SetFormat) {
+    uint32_t format = a[1];
+    return WithVoice(a[0], [&](Voice& v) {
+        uint32_t channels = v.channels;
+        if (uint32_t bad = ReadFormat(v, format)) return bad;
+        if (v.channels != channels) v.outputs = DefaultOutputs(v.channels);
+        return kOk;
+    });
+}
+#endif
+
 #ifdef SUB_XAudioCreateSourceVoice
 // (init, voice out)
 HLE_FUNC(XAudioCreateSourceVoice) {
     uint32_t init = a[0];
     auto v = std::make_unique<Voice>();
     v->source = true;
-    v->type = R8(init + kSourceType);
-    if (v->type == kTypePcm || v->type == kTypePcm8 || v->type == kTypeFloat) {
-        v->channels = R8(init + kPcmChannels);
-        v->rate = R32(init + kPcmRate);
-    } else if (v->type == kTypeXma) {
-        v->channels = XmaChannels(init);
-        v->rate = R32(init + kXmaStream);
-        if (!v->channels || v->channels > kMaxChannels) return kInvalidArg;
-        v->xma = std::make_unique<audio::XmaDecoder>(v->rate, v->channels);
-    } else {
-        LOGE("xaudio: source voice type %u not understood", v->type);
-        return kInvalidArg;
-    }
-    if (!v->channels || v->channels > kMaxChannels || !v->rate) return kInvalidArg;
+    if (uint32_t bad = ReadFormat(*v, init)) return bad;
     v->outputs = DefaultOutputs(v->channels);
     ReadEffects(ctx, *v, R32(init + kSourceEffects));
     if (kSourceDoneCallback != xdk::kUnknown && kSourceDoneContext != xdk::kUnknown) {
