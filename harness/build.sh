@@ -4,19 +4,20 @@
 #   -n exe name (default: the generated folder's name)
 #   -x regex of sources to leave out (repeatable)   -e extra source file (repeatable)
 #   -G folder for the generated objects (default <out>/gen), shared between builds of the same generated code
+#   -m generated folder of a module the title loads ([xex] module = true), built as <out>/<folder name>.so (repeatable)
 # env: CXX (clang++), JOBS (nproc), FFMPEG (the folder whose include holds libavcodec, /usr)
 # Leaves out the window, SDL input, XAudio2 and D3D12 parts of the runtime and the sources of the repo's other images
 # (src/<name> for each other folder beside the generated one); the harness supplies their stand ins.
 set -e
-EXCL=(); EXTRA=()
-while getopts r:g:o:n:x:e:G: opt; do
+EXCL=(); EXTRA=(); MODS=()
+while getopts r:g:o:n:x:e:G:m: opt; do
     case $opt in
         r) REPO=$OPTARG ;; g) GEN=$OPTARG ;; o) OUT=$OPTARG ;; n) EXE=$OPTARG ;;
-        x) EXCL+=("$OPTARG") ;; e) EXTRA+=("$(realpath "$OPTARG")") ;; G) GEN_OBJ=$OPTARG ;;
-        *) sed -n 2,8p "$0"; exit 2 ;;
+        m) MODS+=("$(realpath "$OPTARG")") ;; x) EXCL+=("$OPTARG") ;; e) EXTRA+=("$(realpath "$OPTARG")") ;; G) GEN_OBJ=$OPTARG ;;
+        *) sed -n 2,9p "$0"; exit 2 ;;
     esac
 done
-[ -n "$REPO" ] && [ -n "$GEN" ] && [ -n "$OUT" ] || { sed -n 2,8p "$0"; exit 2; }
+[ -n "$REPO" ] && [ -n "$GEN" ] && [ -n "$OUT" ] || { sed -n 2,9p "$0"; exit 2; }
 REPO=$(realpath "$REPO"); GEN=$(realpath "$GEN"); mkdir -p "$OUT"; OUT=$(realpath "$OUT")
 EXE=${EXE:-$(basename "$GEN")}; GEN_OBJ=${GEN_OBJ:-$OUT/gen}; mkdir -p "$GEN_OBJ" "$OUT/host"
 H=$(dirname "$(realpath "$0")"); RT=$REPO/sdk/runtime
@@ -31,6 +32,16 @@ export CXX GAME RT GEN GEN_OBJ
 ls "$GEN"/ppc_recomp.*.cpp "$GEN"/ppc_func_mapping.cpp | xargs -P "$JOBS" -I{} sh -c '
     o="$GEN_OBJ/$(basename {} .cpp).o"; [ "$o" -nt {} ] && exit 0
     $CXX $GAME -I"$RT" -I"$GEN" -c {} -o "$o.tmp" && mv "$o.tmp" "$o"'
+
+# each module's code, a library the runtime opens when the title loads the module
+for m in "${MODS[@]}"; do
+    name=$(basename "$m"); export MOD=$m MOD_OBJ=$OUT/gen_$name; mkdir -p "$MOD_OBJ"
+    ls "$m"/ppc_recomp.*.cpp "$m"/ppc_func_mapping.cpp | xargs -P "$JOBS" -I{} sh -c '
+        o="$MOD_OBJ/$(basename {} .cpp).o"; [ "$o" -nt {} ] && exit 0
+        $CXX $GAME -fPIC -I"$RT" -I"$MOD" -c {} -o "$o.tmp" && mv "$o.tmp" "$o"'
+    $CXX -shared -Wl,-Bsymbolic -o "$OUT/$name.so" "$MOD_OBJ"/*.o
+    echo "built $OUT/$name.so"
+done
 
 others=$(ls "$GEN/.." | grep -vx "$(basename "$GEN")" | paste -sd'|' -)
 SRC=$(ls "$RT"/*/*.cpp | grep -Ev "/runtime/app/|/core/input.cpp|/core/keystrokes.cpp|/gpu/d3d12.cpp|/gpu/d3d11.cpp|/gpu/backend_common.cpp|/gpu/renderer.cpp|/gpu/compiler.cpp|/gpu/latency.cpp|/xam/voice.cpp|/gpu/vulkan.cpp|/gpu/vulkan_api.cpp|/gpu/texturedumper.cpp|/audio/xaudio2.cpp")
@@ -51,5 +62,5 @@ for f in $SRC; do
     [ "$(jobs -r | wc -l)" -ge "$JOBS" ] && wait -n
 done
 wait
-$CXX -o "$OUT/$EXE" "${objs[@]}" "$GEN_OBJ"/*.o -lpthread
+$CXX -o "$OUT/$EXE" "${objs[@]}" "$GEN_OBJ"/*.o -lpthread -ldl -rdynamic
 echo "built $OUT/$EXE"

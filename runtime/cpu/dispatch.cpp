@@ -8,6 +8,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 #include <xmmintrin.h>
@@ -16,12 +18,14 @@
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "app/app.h"
 #include "core/log.h"
 #include "image_symbols.h"
 #include "kernel/kernel.h"
@@ -145,9 +149,120 @@ void BindImports() {
     LOGR("imports: %zu bound, %zu missing", g_imports.size() - missing, missing);
 }
 
+// a title module's code: its functions by code word, reached while the title has the module loaded
+struct ModuleCode {
+    dispatch::Module info;
+    std::string name;
+    uint32_t lo = 0;
+    uint32_t hi = 0;
+    std::vector<PPCFunc*> table;
+    std::atomic<bool> on{false};
+};
+
+constexpr uint32_t kMaxModules = 32;
+std::array<std::atomic<ModuleCode*>, kMaxModules> g_modules;
+std::atomic<uint32_t> g_module_count{0};
+
+PPCFunc* ModuleFn(uint32_t va) {
+    uint32_t count = g_module_count.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < count; i++) {
+        ModuleCode* m = g_modules[i].load(std::memory_order_relaxed);
+        if (va < m->lo || va >= m->hi || !m->on.load(std::memory_order_acquire)) continue;
+        return m->table[(va - m->lo) / 4];
+    }
+    return nullptr;
+}
+
+void MissingModuleImport(PPCContext& ctx, uint8_t*) {
+    LOGE("a module's import is not implemented (named in the log when the module loaded), called from %08X",
+         uint32_t(ctx.lr));
+    ppc_trap(ctx, uint32_t(ctx.lr), "unimplemented import");
+}
+
+// a table of the module's library by name
+void* ModuleData(void* library, const char* name) {
+#ifdef _WIN32
+    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(library), name));
+#else
+    return dlsym(library, name);
+#endif
+}
+
+void* OpenModule(const std::string& name) {
+#ifdef _WIN32
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::filesystem::path path = app::ExeDir() / (std::filesystem::path(self).stem().string() + "." + name + ".dll");
+    return LoadLibraryW(path.c_str());
+#else
+    // the headless harness: <name>.so beside its executable
+    std::error_code ec;
+    std::filesystem::path self = std::filesystem::read_symlink("/proc/self/exe", ec);
+    void* library = dlopen((self.parent_path() / (name + ".so")).c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!library) LOGE("dispatch: %s", dlerror());
+    return library;
+#endif
+}
+
 }  // namespace
 
 namespace dispatch {
+
+const Module* LoadModule(const std::string& name) {
+    std::lock_guard<std::mutex> lock(g_host_lock);
+    uint32_t count = g_module_count.load(std::memory_order_relaxed);
+    for (uint32_t i = 0; i < count; i++)
+        if (g_modules[i].load()->name == name) return &g_modules[i].load()->info;
+    if (count == kMaxModules) {
+        LOGE("dispatch: more than %u modules", kMaxModules);
+        return nullptr;
+    }
+    void* library = OpenModule(name);
+    if (!library) return nullptr;
+    auto* mappings = static_cast<const PPCFuncMapping*>(ModuleData(library, "PPCFuncMappings"));
+    auto* imports = static_cast<const PPCImport*>(ModuleData(library, "PPCImports"));
+    auto* bound = static_cast<PPCFunc**>(ModuleData(library, "PPCModuleImports"));
+    auto* lo = static_cast<const uint32_t*>(ModuleData(library, "PPCCodeBase"));
+    auto* hi = static_cast<const uint32_t*>(ModuleData(library, "PPCCodeEnd"));
+    auto* image = static_cast<const uint32_t*>(ModuleData(library, "PPCImageBase"));
+    auto* entry = static_cast<const uint32_t*>(ModuleData(library, "PPCEntryPoint"));
+    if (!mappings || !imports || !bound || !lo || !hi || !image || !entry) {
+        LOGE("dispatch: the library of module %s is not a module's ([xex] module = true)", name.c_str());
+        return nullptr;
+    }
+    auto m = std::make_unique<ModuleCode>();
+    m->name = name;
+    m->info.image_base = *image;
+    m->info.entry = *entry;
+    m->lo = *lo;
+    m->hi = *hi;
+    m->table.assign((m->hi - m->lo) / 4, nullptr);
+    size_t functions = 0;
+    for (const PPCFuncMapping* f = mappings; f->host; f++, functions++)
+        if (f->guest >= m->lo && f->guest < m->hi) m->table[(f->guest - m->lo) / 4] = f->host;
+    size_t missing = 0;
+    for (uint32_t i = 0; imports[i].library; i++) {
+        bound[i] = kernel::FindExport(kernel::LibraryFromName(imports[i].library), imports[i].ordinal);
+        if (bound[i]) continue;
+        missing++;
+        LOGR("imports: %s 0x%X is not implemented (module %s)", imports[i].library, imports[i].ordinal, name.c_str());
+        bound[i] = MissingModuleImport;
+    }
+    LOGR("dispatch: module %s, %zu functions over %08X..%08X, %zu imports missing", name.c_str(), functions, m->lo,
+         m->hi, missing);
+    ModuleCode* code = m.release();
+    g_modules[count].store(code, std::memory_order_relaxed);
+    g_module_count.store(count + 1, std::memory_order_release);
+    return &code->info;
+}
+
+void EnableModule(const Module* module, bool on) {
+    uint32_t count = g_module_count.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < count; i++) {
+        ModuleCode* m = g_modules[i].load(std::memory_order_relaxed);
+        if (&m->info == module) m->on.store(on, std::memory_order_release);
+    }
+}
 
 #ifdef _WIN32
 // the game code DLL and its tables; data comes by name, as the delay loaded imports carry only functions
@@ -209,7 +324,8 @@ uint32_t Symbol(uint32_t index) { return g_symbols[index]; }
 uint32_t g_layout[kMaxLayoutKeys] = {};
 
 PPCFunc* Find(uint32_t guest) {
-    if (!InCode(guest) || (guest & 3)) return nullptr;
+    if (guest & 3) return nullptr;
+    if (!InCode(guest)) return ModuleFn(guest);
     return g_table[(guest - g_lo) / 4];
 }
 

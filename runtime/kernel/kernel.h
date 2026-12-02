@@ -192,6 +192,7 @@ struct Thread : Object {
     std::atomic<uint8_t> processor{0};
     int priority = 0;
     std::atomic<int> suspend{0};
+    bool resume_kept = false;  // g_keep_resume: a resume that found the thread running, under apc_lock
     std::mutex apc_lock;
     std::deque<std::array<uint32_t, 4>> apcs;  // routine, arg1, arg2, arg3
     std::condition_variable resume_cv;
@@ -221,6 +222,10 @@ void RunDpcs(PPCContext& ctx);
 [[noreturn]] void ExitThread(uint32_t code);
 void Resume(Thread& t);
 uint32_t Suspend(Thread& t);  // previous count; another thread stops at its next kernel wait, delay or yield
+// A title whose threads suspend themselves when out of work and are resumed by the thread that brings more counts
+// on the console's few hardware threads to keep the resume from coming first. Set from GameInfo::init, a resume of
+// a running thread is kept for that thread's next suspend of itself, which then returns at once.
+extern bool g_keep_resume;
 void SuspendPoint();           // blocks the current thread while it is suspended
 void SetProcessor(Thread& t, uint8_t processor);
 void UseHostCores();  // the calling host thread runs on the cores the guest's processors leave
@@ -252,6 +257,7 @@ uint32_t XexHeaderField(uint32_t key);  // as RtlImageXexHeaderField on the titl
 bool Boot(const std::vector<uint8_t>& xex, const std::vector<uint8_t>& update, const std::string& xex_name,
           const std::string& game_dir, const std::string& data_dir);
 const xex::Image& LoadedImage();
+void BindImportVariables(const xex::Image& img);  // each import variable gets its export's address
 [[noreturn]] void Shutdown(int code);
 // XamLoaderLaunchTitle: the executable named exe beside this one takes over (app::HandOver), this one when exe is
 // null or missing

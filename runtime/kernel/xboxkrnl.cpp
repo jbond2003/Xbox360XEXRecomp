@@ -1,10 +1,16 @@
 #include <algorithm>
 #include <bitset>
+#include <cctype>
 #include <chrono>
+#include <fstream>
+#include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 #include <thread>
+#include <vector>
 
+#include "cpu/dispatch.h"
 #include "kernel/exports.h"
 
 namespace kernel {
@@ -527,6 +533,7 @@ KERNEL_EXPORT(0xFE, NtWaitForMultipleObjectsEx) {
 
 // (object, reason, mode, alertable, timeout)
 KERNEL_EXPORT(0xB0, KeWaitForSingleObject) {
+   
     return Wait({FromPointer(a[0])}, false, TimeoutOf(a[4]), a[3] & 0xFF);
 }
 
@@ -743,26 +750,165 @@ KERNEL_EXPORT(0x195, XexGetModuleHandle) {
     return handle ? kSuccess : kObjectNameNotFound;
 }
 
-// (name, flags, minimum version, handle out): the system libraries, always loaded; no other image loads
+namespace {
+
+// A module the title loads beside its executable: an XEX in the game's files, its code in a library of its own
+// (dispatch::LoadModule). It keeps its handle and its memory once loaded, as titles load the same ones again.
+struct TitleModule {
+    std::string name;  // the file's name without folder or extension, lower case
+    uint32_t handle = 0;
+    uint32_t loads = 0;
+    uint32_t exports = 0;  // the XEX export table in its image, 0 for none
+    const dispatch::Module* code = nullptr;
+    xex::Image image;
+};
+
+std::mutex g_module_lock;
+std::vector<std::unique_ptr<TitleModule>> g_title_modules;
+
+// the security info in an XEX header and its export table address; the table: image base >> 16, count, first
+// ordinal, then each export's offset
+constexpr uint32_t kXexSecurityInfo = 0x10;
+constexpr uint32_t kSecurityExportTable = 0x160;
+constexpr uint32_t kExportsImageBase = 0x20;
+constexpr uint32_t kExportsCount = 0x24;
+constexpr uint32_t kExportsFirst = 0x28;
+constexpr uint32_t kExportsOffsets = 0x2C;
+constexpr uint32_t kDllAttach = 1;
+constexpr uint32_t kDllDetach = 0;
+
+uint32_t HeaderBe32(const std::vector<uint8_t>& h, uint32_t at) {
+    if (at + 4 > h.size()) return 0;
+    return uint32_t(h[at]) << 24 | uint32_t(h[at + 1]) << 16 | uint32_t(h[at + 2]) << 8 | h[at + 3];
+}
+
+std::string ModuleName(const std::string& path) {
+    std::string name = path.substr(path.find_last_of("\\/:") + 1);
+    name = name.substr(0, name.find_last_of('.'));
+    for (char& c : name) c = char(std::tolower(uint8_t(c)));
+    return name;
+}
+
+TitleModule* TitleModuleByHandle(uint32_t handle) {
+    for (auto& m : g_title_modules)
+        if (m->handle == handle && m->loads) return m.get();
+    return nullptr;
+}
+
+// the image into guest memory as the console's loader leaves it
+void PlaceModule(TitleModule& m) {
+    const xex::Image& img = m.image;
+    mem::ReserveImage(img.base, uint32_t(img.memory.size()));
+    std::memcpy(g_base + img.base, img.memory.data(), img.memory.size());
+    BindImportVariables(img);
+}
+
+TitleModule* ReadModule(const std::string& path, const std::string& name) {
+    std::string host = ResolvePath(path, 0);
+    std::ifstream f(host, std::ios::binary);
+    if (host.empty() || !f) {
+        LOGR("XexLoadImage %s: no such file", path.c_str());
+        return nullptr;
+    }
+    std::vector<uint8_t> file((std::istreambuf_iterator<char>(f)), {});
+    auto m = std::make_unique<TitleModule>();
+    std::string err;
+    if (!m->image.Load(file, err)) {
+        LOGE("XexLoadImage %s: %s", path.c_str(), err.c_str());
+        return nullptr;
+    }
+    m->code = dispatch::LoadModule(name);
+    if (!m->code) {
+        LOGE("XexLoadImage %s: its recompiled code is not beside the executable", path.c_str());
+        return nullptr;
+    }
+    if (m->code->entry != m->image.entry || m->code->image_base != m->image.base) {
+        LOGE("XexLoadImage %s: entry %08X does not match the recompiled entry %08X, wrong file", path.c_str(),
+             m->image.entry, m->code->entry);
+        return nullptr;
+    }
+    m->name = name;
+    uint32_t header = mem::AllocSystem(uint32_t(m->image.header.size()), 16);
+    std::memcpy(HostPtr(header), m->image.header.data(), m->image.header.size());
+    m->handle = mem::AllocSystem(kLdrSize, 16);
+    W32(m->handle + kLdrDllBase, m->image.base);
+    W32(m->handle + kLdrImageSize, uint32_t(m->image.memory.size()));
+    W32(m->handle + kLdrXexHeaderBase, header);
+    m->exports = HeaderBe32(m->image.header, HeaderBe32(m->image.header, kXexSecurityInfo) + kSecurityExportTable);
+    g_title_modules.push_back(std::move(m));
+    return g_title_modules.back().get();
+}
+
+}  // namespace
+
+// (name, flags, minimum version, handle out): a system library, always loaded, or a module of the title's
 KERNEL_EXPORT(0x199, XexLoadImage) {
-    std::string name = a[0] ? ReadCString(a[0]) : std::string();
-    Library lib = LibraryFromName(name.c_str());
-    uint32_t handle = lib == Library::Unknown ? 0 : LibraryModule(lib);
-    if (a[3]) W32(a[3], handle);
-    if (!handle) LOGR("XexLoadImage %s: not a system library", name.c_str());
-    return handle ? kSuccess : kObjectNameNotFound;
+    std::string path = a[0] ? ReadCString(a[0]) : std::string();
+    Library lib = LibraryFromName(path.c_str());
+    if (lib != Library::Unknown) {
+        uint32_t handle = LibraryModule(lib);
+        if (a[3]) W32(a[3], handle);
+        return handle ? kSuccess : kObjectNameNotFound;
+    }
+    std::string name = ModuleName(path);
+    TitleModule* m = nullptr;
+    bool first = false;
+    {
+        std::lock_guard<std::mutex> lock(g_module_lock);
+        for (auto& have : g_title_modules)
+            if (have->name == name) m = have.get();
+        if (!m) m = ReadModule(path, name);
+        if (m && !m->loads++) {
+            first = true;
+            PlaceModule(*m);
+            dispatch::EnableModule(m->code, true);
+        }
+    }
+    if (a[3]) W32(a[3], m ? m->handle : 0);
+    if (!m) return kObjectNameNotFound;
+    if (first) {
+        LOGR("XexLoadImage %s: at %08X, entry %08X", path.c_str(), m->image.base, m->image.entry);
+        if (m->image.entry) CallGuest(ctx, m->image.entry, {m->handle, kDllAttach, 0});
+    }
+    return kSuccess;
 }
 
 // (module): a system library stays loaded
 KERNEL_EXPORT(0x1A1, XexUnloadImage) {
     if (ModuleLibrary(a[0]) != Library::Unknown) return kSuccess;
-    LOGR("XexUnloadImage %08X: not a system library", a[0]);
-    return kInvalidHandle;
+    TitleModule* m = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_module_lock);
+        m = TitleModuleByHandle(a[0]);
+        if (m && m->loads > 1) {
+            m->loads--;
+            return kSuccess;
+        }
+    }
+    if (!m) {
+        LOGR("XexUnloadImage %08X: not a loaded module", a[0]);
+        return kInvalidHandle;
+    }
+    LOGR("XexUnloadImage %s", m->name.c_str());
+    if (m->image.entry) CallGuest(ctx, m->image.entry, {m->handle, kDllDetach, 0});
+    std::lock_guard<std::mutex> lock(g_module_lock);
+    m->loads = 0;
+    dispatch::EnableModule(m->code, false);
+    return kSuccess;
 }
 
 // (module, ordinal, address out)
 KERNEL_EXPORT(0x197, XexGetProcedureAddress) {
     uint32_t address = ExportAddress(ModuleLibrary(a[0]), a[1]);
+    {
+        std::lock_guard<std::mutex> lock(g_module_lock);
+        TitleModule* m = TitleModuleByHandle(a[0]);
+        if (m && m->exports) {
+            uint32_t index = a[1] - R32(m->exports + kExportsFirst);
+            if (index < R32(m->exports + kExportsCount))
+                address = (R32(m->exports + kExportsImageBase) << 16) + R32(m->exports + kExportsOffsets + index * 4);
+        }
+    }
     if (a[2]) W32(a[2], address);
     if (!address) LOGR("XexGetProcedureAddress %08X ordinal 0x%X: not found", a[0], a[1]);
     return address ? kSuccess : kObjectNameNotFound;

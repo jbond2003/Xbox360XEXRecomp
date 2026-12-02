@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <string>
 
 #include "cpu/ppc_context.h"
 
@@ -20,6 +21,17 @@ uint32_t Symbol(uint32_t index);  // a config symbol's address by its place in t
 PPCFunc* const* Table();  // for PPCContext::table
 PPCFunc* const* Imports();  // for PPCContext::imports
 uint32_t HostThunk(PPCFunc* fn);
+
+// The code of a module the title loads beside its executable (XexLoadImage), from its own library next to the
+// executable: <exe>.<name>.dll, built from a config with [xex] module = true.
+struct Module {
+    uint32_t image_base = 0;
+    uint32_t entry = 0;
+};
+// loads the library once and binds its imports; null when there is none or it is not a module's
+const Module* LoadModule(const std::string& name);
+// whether calls into the module's code range reach its functions: on while the title has it loaded
+void EnableModule(const Module* module, bool on);
 
 // [xex] releases: the loaded image's XDK layout values by key, which image_symbols.h's XDK_ names read
 constexpr uint32_t kMaxLayoutKeys = 256;
