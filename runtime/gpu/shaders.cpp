@@ -653,7 +653,11 @@ void Translator::EmitAlu(const Alu& a) {
         }
     }
     if (scalar && ScalarReadsSource(sop)) {
-        Line("float sa = s3.w;");
+        // A scalar op with two operands takes them from w and x of the third source when the vector op beside it has two
+        // operands, from z and w when it has three (mad, the conditional moves, dp2add) and reads x, y, z itself; one
+        // operand is w either way. Call of Duty 3's grass lies flat with w and x everywhere.
+        bool pair_zw = !const_op && VectorOperands(vop) == 3 && ScalarExpr(a).find("sb") != std::string::npos;
+        Line(pair_zw ? "float sa = s3.z;" : "float sa = s3.w;");
         if (const_op) {
             // the register's number hides in the opcode's low bit, the source select and the middle swizzle bits
             uint32_t swz = a.Swizzle(3);
@@ -664,7 +668,7 @@ void Translator::EmitAlu(const Alu& a) {
             if (a.Negate(3)) sb = "-" + sb;
             Line("float sb = " + sb + ";");
         } else {
-            Line("float sb = s3.x;");
+            Line(pair_zw ? "float sb = s3.w;" : "float sb = s3.x;");
         }
     }
     if (vector) {
@@ -837,7 +841,8 @@ void Translator::EmitTextureFetch(const Fetch& f) {
             fetch = Pixel() ? F("float4(t%u.CalculateLevelOfDetail(%s, %s), 0, 0, 0)", t, smp.c_str(), at.c_str())
                             : "(float4)0";
         } else if (op == kGetGradients) {
-            fetch = Pixel() ? "float4(ddx(tc.xy), ddy(tc.xy))" : "(float4)0";
+            // d/dx and d/dy of the first component, then of the second
+            fetch = Pixel() ? "float4(ddx(tc.x), ddy(tc.x), ddx(tc.y), ddy(tc.y))" : "(float4)0";
         } else if (f.RegisterGradients()) {
             const char* g = cube || volume ? "xyz" : "xy";
             fetch = F("t%u.SampleGrad(%s, %s, grad_h.%s, grad_v.%s)", t, smp.c_str(), at.c_str(), g, g);
