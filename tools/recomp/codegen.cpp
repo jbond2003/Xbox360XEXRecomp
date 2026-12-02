@@ -188,7 +188,9 @@ std::string CodeGen::SymbolTable(const std::vector<uint32_t>& absent) const {
 }
 
 void CodeGen::WriteShared(const std::vector<uint32_t>& funcs, const std::vector<uint32_t>& absent) const {
-    std::string s = "#pragma once\n#include \"cpu/ppc_ops.h\"\n\n";
+    std::string s = "#pragma once\n";
+    if (an_.cfg.module) s += "#define PPC_MODULE 1\n";
+    s += "#include \"cpu/ppc_ops.h\"\n\n";
     for (uint32_t f : funcs) s += Fmt("PPC_EXTERN_FUNC(%s);\n", Sub(f).c_str());
     for (uint32_t f : absent) s += Fmt("PPC_EXTERN_FUNC(sub_%08X);\n", f);
     for (uint32_t f : funcs) s += Fmt("PPC_FUNC(__imp__%s);\n", Sub(f).c_str());
@@ -261,6 +263,8 @@ void CodeGen::WriteMapping(const std::vector<uint32_t>& funcs, const std::vector
         s += Fmt("\t{\"%s\", %u},\n", f.library.c_str(), f.ordinal);
     }
     s += "\t{nullptr, 0},\n};\n\n";
+    // a module's calls to its imports go through this table, which the runtime fills when it loads the module
+    if (an_.cfg.module) s += Fmt("PPCFunc* PPCModuleImports[%zu] = {};\n\n", by_slot.size() + 1);
     // the bodies the executable's stubs index (host_bodies.cpp), stubs then absent order; a base function a title
     // update has no function for traps
     std::set<uint32_t> bodies(funcs.begin(), funcs.end());
@@ -301,6 +305,7 @@ void CodeGen::WriteDefs() const {
                               "PPCUpdate"})
         exports += Fmt("    %s DATA\n", table);
     if (!an_.cfg.layout_keys.empty()) exports += "    PPCLayout DATA\n";
+    if (an_.cfg.module) exports += "    PPCModuleImports DATA\n";
     WriteIfChanged(out_ / "exports.def", library + exports);
     WriteIfChanged(out_ / "imports.def", library + exports);
 }

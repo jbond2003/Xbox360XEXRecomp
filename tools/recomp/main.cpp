@@ -52,6 +52,7 @@ static bool LoadXex(const toml::table& t, Config& cfg) {
         for (auto& i : *a) cfg.trace.insert(uint32_t(i.value_or(int64_t(0))));
     if (auto v = x["out"].value<std::string>()) cfg.out_dir = *v;
     if (auto v = x["library"].value<std::string>()) cfg.library = *v;
+    if (auto v = x["module"].value<bool>()) cfg.module = *v;
     if (auto v = x["partitions"].value<int64_t>()) cfg.partitions = uint32_t(*v);
     if (auto v = x["gap_fill"].value<bool>()) cfg.gap_fill = *v;
     if (auto v = x["pointer_seeds"].value<bool>()) cfg.pointer_seeds = *v;
@@ -187,6 +188,7 @@ static bool LoadOverrides(const toml::table& t, Config& cfg) {
 //   [[function]] at, end  an entry decoded no further than end (exclusive)
 //   [[switch]] at, targets  the targets of a bctr, replacing table detection
 //   [xex] xdk = build  includes <--xdk folder>/<build>/layout.toml
+//   [xex] module = true  the image is a module the title loads with XexLoadImage: its own code DLL
 //   [xex] releases = ["<config>", ...]  other releases the executable runs; XDK_ values come from the DLL
 //   [xex] release_of = "<config>"  this config is a release of that one: its names, at this image's addresses
 //   [[update]] sha1, [update.addresses], [update.data]  a title update package the image may be built patched with

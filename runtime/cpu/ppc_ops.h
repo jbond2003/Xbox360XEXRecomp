@@ -270,6 +270,16 @@ PPC_HOST_API void ppc_fpscr_changed(PPCContext& ctx);
 // xdk/setjmp.cpp: the host buffer of the frame calling the guest's setjmp on its guest buffer
 PPC_HOST_API void ppc_jump_mark(uint32_t buffer, jmp_buf* frame);
 
+#ifdef PPC_MODULE
+// a module the title loads beside its executable: the context's tables are the executable's, so a code pointer goes
+// to the runtime's lookup and an import through the module's own table
+extern "C" PPCFunc* PPCModuleImports[];
+inline void ppc_call(PPCContext& ctx, uint8_t* base, uint32_t target, uint32_t, uint32_t) {
+    ppc_icall(ctx, base, target);
+}
+
+inline void ppc_import(PPCContext& ctx, uint8_t* base, uint32_t slot) { PPCModuleImports[slot](ctx, base); }
+#else
 // a call through a code pointer: the runtime's table of functions, one slot a code word from code_base
 inline void ppc_call(PPCContext& ctx, uint8_t* base, uint32_t target, uint32_t code_base, uint32_t words) {
     uint32_t slot = (target - code_base) >> 2;
@@ -279,5 +289,6 @@ inline void ppc_call(PPCContext& ctx, uint8_t* base, uint32_t target, uint32_t c
 }
 
 inline void ppc_import(PPCContext& ctx, uint8_t* base, uint32_t slot) { ctx.imports[slot](ctx, base); }
+#endif
 
 #include "ppc_vmx.h"

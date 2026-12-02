@@ -42,6 +42,9 @@ struct Config {
     std::set<uint32_t> trace;  // functions whose calls and results are logged
     std::string out_dir;
     std::string library;  // the game code DLL, named in the generated exports.def
+    // a module the title loads beside its executable (XexLoadImage): its code goes through its own import table
+    // and the runtime's lookup, as the executable's tables are not its own
+    bool module = false;
     std::vector<std::string> code_sections;  // empty: every executable section
     uint32_t partitions = 128;
     std::map<uint32_t, std::string> functions;  // extra entry points
