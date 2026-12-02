@@ -957,10 +957,136 @@ void Ready(Recorded& r, const RunTiling& tiling, uint64_t fences) {
     ReadyState(r, tiling, fences);
 }
 
+// A rect list draws a rectangle from each three vertices: two edges from the first, the fourth corner opposite it.
+// The host has no such primitive, so each rect becomes two triangles over four vertices, the fourth made here:
+// v1 + v2 - v0 in every float element, v2's bytes in any other. Full screen passes draw this way.
+struct RectExpansion {
+    std::vector<std::vector<uint8_t>> data;  // a stream per fetch, four vertices a rect
+    std::vector<gpu::StreamFetch> streams;
+    std::vector<uint32_t> indices;
+};
+
+uint32_t RectSwap(uint32_t v, uint32_t endian) {
+    switch (endian) {
+        case 1: return (v & 0xFF00FF00u) >> 8 | (v & 0x00FF00FFu) << 8;
+        case 2: return __builtin_bswap32(v);
+        case 3: return v >> 16 | v << 16;
+        default: return v;
+    }
+}
+
+// float components of a vertex element by its format, 0 for the others
+uint32_t RectFloats(uint32_t format) {
+    switch (format & 0x3F) {
+        case 36: return 1;  // 32_FLOAT
+        case 37: return 2;  // 32_32_FLOAT
+        case 57: return 3;  // 32_32_32_FLOAT
+        case 38: return 4;  // 32_32_32_32_FLOAT
+        default: return 0;
+    }
+}
+
+// a's rects as a triangle list in x; false when a is no rect list or has no whole rect
+bool ExpandRects(gpu::DrawArgs& a, size_t stream_count, RectExpansion& x) {
+    if (a.prim != gpu::kPrimRectList || !a.streams) return false;
+    uint32_t rects = a.count / 3;
+    if (!rects) return false;
+    auto source = [&](uint32_t i) -> int64_t {
+        if (!a.indices) return int64_t(a.start) + i;
+        uint32_t v;
+        if (a.index32) {
+            std::memcpy(&v, a.indices + i * 4, 4);
+            v = RectSwap(v, a.index_endian);
+        } else {
+            uint16_t h;
+            std::memcpy(&h, a.indices + i * 2, 2);
+            v = a.index_endian == 1 ? __builtin_bswap16(h) : h;
+        }
+        return int64_t(v) + a.base_vertex;
+    };
+    x.data.resize(stream_count);
+    x.streams.assign(a.streams, a.streams + stream_count);
+    for (size_t k = 0; k < stream_count; k++) {
+        gpu::StreamFetch& sf = x.streams[k];
+        std::vector<uint8_t>& out = x.data[k];
+        uint32_t stride = std::max(sf.fetch.stride, 4u);
+        out.assign(size_t(rects) * 4 * stride, 0);
+        if (!sf.data) continue;
+        uint32_t floats = RectFloats(sf.fetch.format);
+        uint32_t element = sf.fetch.address % stride;
+        uint32_t base = sf.fetch.address - element;
+        // vertex v's record, null where the stream has no such vertex
+        auto record = [&](int64_t v) -> const uint8_t* {
+            int64_t at = int64_t(base) + v * stride;
+            if (v < 0 || at < int64_t(sf.first) || at + stride > int64_t(sf.size)) return nullptr;
+            return sf.data + (at - sf.first);
+        };
+        for (uint32_t r = 0; r < rects; r++) {
+            const uint8_t* v[3];
+            for (uint32_t c = 0; c < 3; c++) v[c] = record(source(r * 3 + c));
+            uint8_t* to = out.data() + size_t(r) * 4 * stride;
+            for (uint32_t c = 0; c < 3; c++)
+                if (v[c]) std::memcpy(to + c * stride, v[c], stride);
+            if (v[2]) std::memcpy(to + 3 * stride, v[2], stride);
+            if (!v[0] || !v[1] || !v[2] || element + floats * 4 > stride) continue;
+            for (uint32_t f = 0; f < floats; f++) {
+                float c[3];
+                for (uint32_t n = 0; n < 3; n++) {
+                    uint32_t bits;
+                    std::memcpy(&bits, v[n] + element + f * 4, 4);
+                    bits = RectSwap(bits, sf.endian);
+                    std::memcpy(&c[n], &bits, 4);
+                }
+                float fourth = c[1] + c[2] - c[0];
+                uint32_t bits;
+                std::memcpy(&bits, &fourth, 4);
+                bits = RectSwap(bits, sf.endian);
+                std::memcpy(to + 3 * stride + element + f * 4, &bits, 4);
+            }
+        }
+        sf.data = out.data();
+        sf.first = 0;
+        sf.size = uint32_t(out.size());
+        sf.fetch.address = element;
+    }
+    x.indices.resize(size_t(rects) * 6);
+    for (uint32_t r = 0; r < rects; r++) {
+        uint32_t v = r * 4;
+        uint32_t* i = x.indices.data() + size_t(r) * 6;
+        i[0] = v;
+        i[1] = v + 1;
+        i[2] = v + 2;
+        i[3] = v + 2;
+        i[4] = v + 1;
+        i[5] = v + 3;
+    }
+    a.prim = gpu::kPrimTriangleList;
+    a.count = rects * 6;
+    a.start = 0;
+    a.base_vertex = 0;
+    a.indices = reinterpret_cast<const uint8_t*>(x.indices.data());
+    a.index32 = true;
+    a.index_endian = 0;
+    a.streams = x.streams.data();
+    a.fenced = false;  // reads the copies above
+    return true;
+}
+
+// a draw to the backend, rect lists made triangles
+void DrawOn(gpu::Backend* backend, const gpu::State& s, const gpu::DrawArgs& a, size_t stream_count) {
+    thread_local RectExpansion x;  // read by the backend before its Draw returns: an unfenced draw is copied
+    gpu::DrawArgs rects = a;
+    if (ExpandRects(rects, stream_count, x)) {
+        backend->Draw(s, rects);
+        return;
+    }
+    backend->Draw(s, a);
+}
+
 void RunRecorded(gpu::Backend* backend, Recorded& r, const RunTiling& tiling, uint64_t fences) {
     Ready(r, tiling, fences);
     if (r.op == RecordedOp::Draw) {
-        backend->Draw(r.state, r.draw);
+        DrawOn(backend, r.state, r.draw, r.streams.size());
     } else if (r.op == RecordedOp::Clear) {
         backend->Clear(r.state, r.flags, r.color, r.z, r.stencil, r.has_rect ? &r.rect : nullptr);
     } else {
@@ -1049,9 +1175,13 @@ void Replay(uint32_t dev, uint32_t buffer) {
     RunTiling tiling = TilingNow();
     Backend()->Run([list, size, tiling](gpu::Backend& renderer, uint64_t fences) {
         // a run of draws goes as one batch, which the renderer may record on several threads
+        // a rect list is drawn on its own, made triangles (DrawOn)
+        auto batched = [&](size_t k) {
+            return (*list)[k].op == RecordedOp::Draw && (*list)[k].draw.prim != gpu::kPrimRectList;
+        };
         for (size_t i = 0; i < size;) {
             size_t end = i;
-            while (end < size && (*list)[end].op == RecordedOp::Draw) end++;
+            while (end < size && batched(end)) end++;
             if (end == i) {
                 RunRecorded(&renderer, (*list)[i++], tiling, fences);
                 continue;
@@ -1099,7 +1229,7 @@ void Draw(uint32_t dev, gpu::DrawArgs& a, uint32_t up_data = 0, uint32_t up_byte
     ApplyLoads(loads, static_cast<uint8_t*>(HostPtr(dev + kDevConsts)));
     a.streams = streams.data();
     a.fenced = kFencesFollowDraws && !up_stride;
-    backend->Draw(s, a);
+    DrawOn(backend, s, a, streams.size());
 }
 
 // the library writes its own fences once the device is in the mode that does not wait on a GPU
