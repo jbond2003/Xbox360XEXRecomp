@@ -27,6 +27,10 @@ Device_GpuFlags = 0x2A39
 Device_GpuFlagCpuFences = 2
 # the kick in MakeSpace writes the next fence (822F291C to 822F21E0, which adds 2 at 822F22B4)
 Device_KickFences = 1
+# the title writes float constants and texture fetch constants into the command ring itself (Call of Duty 3: the
+# view at 8214E71C through the library's 822F8D38, models and materials through its own writer 82155EC0 / 82154DC0
+# into room from 82156B38), never into the device's copies: 1 has each draw read them from the ring
+Device_RingConstants = 1
 # flush 822FB4B0 reads the declaration (822FB4EC) and the shaders (822FB4E8, 822FB4D0)
 Device_VertexDeclaration = 0x2D10
 Device_PixelShader = 0x3080

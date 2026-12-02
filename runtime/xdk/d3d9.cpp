@@ -629,6 +629,116 @@ void ApplyLoads(const std::vector<GpuLoad>& loads, uint8_t* consts) {
     for (const GpuLoad& l : loads) std::memcpy(consts + l.first * kRegBytes, HostPtr(l.address), l.count * kRegBytes);
 }
 
+// A title that writes constants into the command ring itself (Device_RingConstants = 1) passes the device's copies
+// by. The ring is read at each draw from where the last read stopped: float constants go to the device's copy unless
+// the title set the group through the library since (its dirty bit), whole texture fetch constants unless the
+// library set that slot since the last draw. Nothing else in the ring is the host's.
+constexpr uint32_t kRegConsts = 0x4000;   // float constants, 4 dwords a register, vertex 256 then pixel 256
+constexpr uint32_t kRegFetch = 0x4800;    // fetch constants, 6 dwords a slot
+constexpr uint32_t kFetchDwords = 32 * 6;
+constexpr uint32_t kRingNop = 0x80000000;  // a type 2 packet
+
+struct RingReader {
+    uint32_t read = 0;  // the next dword, 0 before the first draw
+    std::array<uint32_t, kFetchDwords> fetch{};  // the device's fetch constants as the last read left them
+    std::array<uint32_t, kFetchDwords> ring_fetch{};
+    std::array<uint8_t, kFetchDwords> ring_written{};
+    bool synced = true;
+};
+std::unordered_map<uint32_t, RingReader> g_rings;  // by device, under g_lock
+
+void RingRegister(uint32_t dev, RingReader& r, uint32_t reg, uint32_t value) {
+    if (reg >= kRegConsts && reg < kRegConsts + 2048) {
+        uint32_t i = reg - kRegConsts;
+        uint32_t stage = i / 1024;
+        uint32_t group = (i / 4 % 256) / 4;
+        uint64_t dirty = R64(dev + kDevConstDirty + stage * 8);
+        if (!(dirty >> (63 - group) & 1)) W32(dev + kDevConsts + i * 4, value);
+    } else if (reg >= kRegFetch && reg < kRegFetch + kFetchDwords) {
+        r.ring_fetch[reg - kRegFetch] = value;
+        r.ring_written[reg - kRegFetch] = 1;
+    }
+}
+
+// the ring's packets from where the last read stopped to its write pointer
+void ReadRing(uint32_t dev, uint32_t end) {
+    if (XDK_Device_RingConstants != 1) return;
+    RingReader& r = g_rings[dev];
+    uint32_t at = r.read;
+    if (!at || at > end) at = end;  // the first read, or a ring the library started over: nothing to read
+    r.ring_written.fill(0);
+    while (at < end) {
+        uint32_t h = R32(at);
+        uint32_t type = h >> 30;
+        uint32_t dwords = 1;
+        if (type == 0) {
+            uint32_t count = (h >> 16 & 0x3FFF) + 1;
+            uint32_t reg = h & 0x7FFF;
+            bool one = h & 0x8000;
+            dwords = 1 + count;
+            for (uint32_t k = 0; k < count && at + 4 * (k + 1) < end; k++)
+                RingRegister(dev, r, one ? reg : reg + k, R32(at + 4 * (k + 1)));
+        } else if (type == 1) {
+            dwords = 3;
+            RingRegister(dev, r, h & 0x7FF, R32(at + 4));
+            RingRegister(dev, r, h >> 11 & 0x7FF, R32(at + 8));
+        } else if (type == 3) {
+            uint32_t count = (h >> 16 & 0x3FFF) + 1;
+            uint32_t op = h >> 8 & 0x7F;
+            dwords = 1 + count;
+            constexpr uint32_t kSetConstant = 0x2D;
+            constexpr uint32_t kLoadAluConstant = 0x2F;
+            if (op == kSetConstant && count >= 1) {
+                uint32_t target = R32(at + 4);
+                uint32_t index = target & 0x7FF;
+                uint32_t kind = target >> 16 & 0xFF;
+                uint32_t base = kind == 0 ? kRegConsts : kind == 1 ? kRegFetch : 0;
+                for (uint32_t k = 1; base && k < count; k++) RingRegister(dev, r, base + index + k - 1, R32(at + 4 * (k + 1)));
+            } else if (op == kLoadAluConstant && count >= 3) {
+                uint32_t from = mem::VirtualFromPhysical(R32(at + 4) & ~3u);
+                uint32_t target = R32(at + 8);
+                uint32_t size = R32(at + 12) & 0xFFF;
+                uint32_t kind = target >> 16 & 0xFF;
+                uint32_t base = kind == 0 ? kRegConsts : kind == 1 ? kRegFetch : 0;
+                for (uint32_t k = 0; base && k < size; k++) RingRegister(dev, r, base + (target & 0x7FF) + k, R32(from + 4 * k));
+            }
+        }
+        at += 4 * dwords;
+    }
+    if (at > end && r.synced) {
+        r.synced = false;
+        LOGR("d3d9: the command ring's packets end past its write pointer, constants may be stale");
+    }
+    r.read = end;
+    // whole texture fetch constants, in slots the library left alone since the last read
+    for (uint32_t slot = 0; slot < 32; slot++) {
+        uint32_t first = slot * 6;
+        bool whole = true;
+        for (uint32_t k = 0; k < 6; k++) whole = whole && r.ring_written[first + k];
+        if (!whole || (r.ring_fetch[first] & 3) != 2) continue;
+        bool library = false;
+        for (uint32_t k = 0; k < 6; k++) library = library || R32(dev + kDevFetch + (first + k) * 4) != r.fetch[first + k];
+        if (library) continue;
+        for (uint32_t k = 0; k < 6; k++) W32(dev + kDevFetch + (first + k) * 4, r.ring_fetch[first + k]);
+    }
+    for (uint32_t k = 0; k < kFetchDwords; k++) r.fetch[k] = R32(dev + kDevFetch + k * 4);
+}
+
+// at a draw: the ring up to the write pointer, which points at the last dword written
+void ReadRingAtDraw(uint32_t dev) {
+    if (XDK_Device_RingConstants != 1) return;
+    static bool said = false;
+    if (!std::exchange(said, true)) LOGR("d3d9: constants are read from the command ring");
+    ReadRing(dev, R32(dev + kDevRingWrite) + 4);
+}
+
+// the draw sent the dirty constants, as the library's draw does
+void SentConstants(uint32_t dev) {
+    if (XDK_Device_RingConstants != 1) return;
+    W64(dev + kDevConstDirty, 0);
+    W64(dev + kDevConstDirty + 8, 0);
+}
+
 // a draw's shaders and their link, under g_shader_lock; false when the vertex shader is not known
 bool ReadShaders(uint32_t dev, gpu::State& s, ShaderEntry*& vs) {
     vs = FindShader(R32(dev + kDevVertexShader), true);
@@ -1213,6 +1323,7 @@ void Draw(uint32_t dev, gpu::DrawArgs& a, uint32_t up_data = 0, uint32_t up_byte
     }
     std::lock_guard lock(g_lock);
     FlushVertices(dev);
+    ReadRingAtDraw(dev);
     gpu::Backend* backend = Backend();
     static gpu::State s;  // kept from draw to draw, under g_lock: its 4 KB of registers are cleared once
     static uint32_t raw[gpu::kRegCount];  // s's registers in guest order
@@ -1226,6 +1337,7 @@ void Draw(uint32_t dev, gpu::DrawArgs& a, uint32_t up_data = 0, uint32_t up_byte
     }
     ReadDevice(dev, s, raw, true);
     LoadsFor(dev, loads);
+    SentConstants(dev);
     ApplyLoads(loads, static_cast<uint8_t*>(HostPtr(dev + kDevConsts)));
     a.streams = streams.data();
     a.fenced = kFencesFollowDraws && !up_stride;
@@ -1646,6 +1758,9 @@ HLE_FUNC(D3D_MakeSpace) {
     constexpr uint32_t kScratchRing = 0x10000;
     uint32_t dev = a[0];
     UseCpuFences(dev);
+    std::lock_guard lock(g_lock);
+    // what the title wrote before the library starts the ring over
+    ReadRing(dev, R32(dev + kDevRingWrite) + 4);
     if (kDevRingBase != xdk::kUnknown) {
         // a device that only records command buffers has no ring: a scratch one, which nothing reads
         if (!R32(dev + kDevRingBase)) {
@@ -1665,6 +1780,7 @@ HLE_FUNC(D3D_MakeSpace) {
     if (XDK_Device_KickFences == 1) W32(dev + kDevFence, R32(dev + kDevFence) + 2);
     uint32_t writeback = R32(dev + kDevWriteback);
     if (writeback) PassFence(writeback, R32(dev + kDevFence) - 2);
+    if (XDK_Device_RingConstants == 1) g_rings[dev].read = R32(dev + kDevRingWrite) + 4;
     return R32(dev + kDevRingWrite);
 }
 
@@ -1722,14 +1838,17 @@ HLE_FUNC(D3DDevice_BeginVertices) {
     std::lock_guard lock(g_lock);
     FlushVertices(dev);
     uint32_t room = RoomFor(dev, bytes);
-    // the title's own end sets the ring write pointer to this: a dword on, so the end shows
+    if (!RecordingTo(dev)) ReadRingAtDraw(dev);
+    // the title's own end sets the ring write pointer to this: a dword on, so the end shows; a no-op packet there
     uint32_t ring_at = R32(dev + kDevRingWrite);
+    W32(ring_at + 4, kRingNop);
     W32(dev + kDevVerticesEnd, ring_at + 4);
     PendingVertices p;
     gpu::DrawArgs d;
     d.prim = a[1];
     d.count = a[2];
     if (!Snapshot(dev, d, room, bytes, a[3], p.draw)) return room;
+    if (!RecordingTo(dev)) SentConstants(dev);
     p.buffer = RecordingTo(dev);
     p.ring_at = ring_at;
     p.data = room;
@@ -1757,7 +1876,9 @@ HLE_FUNC(D3DDevice_BeginIndexedVertices) {
     uint32_t room = RoomFor(dev, index_at + index_bytes);
     W32(a[7], room + index_at);
     W32(a[8], room);
+    if (!RecordingTo(dev)) ReadRingAtDraw(dev);
     uint32_t ring_at = R32(dev + kDevRingWrite);
+    W32(ring_at + 4, kRingNop);
     W32(dev + kDevVerticesEnd, ring_at + 4);
     PendingVertices p;
     gpu::DrawArgs d;
@@ -1768,6 +1889,7 @@ HLE_FUNC(D3DDevice_BeginIndexedVertices) {
     // the title's own big endian indices
     d.index_endian = index32 ? 2 : 1;
     if (!Snapshot(dev, d, room, bytes, stride, p.draw)) return 0;
+    if (!RecordingTo(dev)) SentConstants(dev);
     p.buffer = RecordingTo(dev);
     p.ring_at = ring_at;
     p.data = room;

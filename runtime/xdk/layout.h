@@ -95,6 +95,9 @@ constexpr bool AllKnown(const LayoutKey (&keys)[N]) {
 #ifndef XDK_Device_GpuFlagCpuFences
 #define XDK_Device_GpuFlagCpuFences 0xFFFFFFFFu
 #endif
+#ifndef XDK_Device_RingConstants
+#define XDK_Device_RingConstants 0xFFFFFFFFu
+#endif
 #ifndef XDK_Device_KickFences
 #define XDK_Device_KickFences 0xFFFFFFFFu
 #endif
