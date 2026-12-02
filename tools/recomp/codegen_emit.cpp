@@ -445,6 +445,11 @@ void CodeGen::EmitFallthrough(uint32_t next) {
         Line(Fmt("\tgoto loc_%08X;", next));
         reachable_ = false;
     } else if (an_.functions.count(next)) {
+        // after a call: the title's code there may be a call that never returns as it wrote it (a wait that ends
+        // in longjmp and goes on by returning to this body's caller); come back from that, it returns here too
+        Insn prev = an_.At(next - 4);
+        bool call = (prev.op == Op::b || prev.op == Op::bc || prev.op == Op::bcctr || prev.op == Op::bclr) && prev.Link();
+        if (call) Line("\tif (ppc_came_back()) { PPC_SPILL; return; }");
         Line("\t" + TailCall(next));
         reachable_ = false;
     } else {

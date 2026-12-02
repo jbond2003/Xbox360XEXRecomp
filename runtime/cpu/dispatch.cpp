@@ -462,6 +462,12 @@ namespace dispatch {
 void CameBack() { t_came_back = true; }
 }  // namespace dispatch
 
+bool ppc_came_back() {
+    if (!t_came_back) return false;
+    t_came_back = false;
+    return true;
+}
+
 void ppc_ran_off(PPCContext& ctx, uint32_t va) {
     if (t_came_back) {
         t_came_back = false;
