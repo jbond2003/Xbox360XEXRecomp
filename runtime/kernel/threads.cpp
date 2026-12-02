@@ -281,14 +281,25 @@ void ExitThread(uint32_t code) {
 #endif
 }
 
+bool g_keep_resume = false;
+
 void Resume(Thread& t) {
     std::lock_guard<std::mutex> lock(t.apc_lock);
     if (t.suspend > 0) t.suspend--;
+    else if (g_keep_resume) t.resume_kept = true;
     t.resume_cv.notify_all();
 }
 
 uint32_t Suspend(Thread& t) {
-    uint32_t prev = uint32_t(t.suspend++);
+    uint32_t prev;
+    {
+        std::lock_guard<std::mutex> lock(t.apc_lock);
+        if (&t == Current() && t.resume_kept) {
+            t.resume_kept = false;
+            return 0;
+        }
+        prev = uint32_t(t.suspend++);
+    }
     if (&t == Current()) SuspendPoint();
     return prev;
 }
