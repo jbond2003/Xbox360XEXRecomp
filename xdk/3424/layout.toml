@@ -1,0 +1,128 @@
+# XDK 2.0.3424 data layout the host reads, emitted as XDK_<name> in image_symbols.h
+# Each key is read from the library code of Call of Duty 3 (415607E1), at the address its comment gives.
+[layout]
+# constants a draw must send (DrawVertices 822F3640, 822F367C): vertex then pixel, a bit per 4 registers, top bit first
+Device_ConstantsDirty = 0x0
+# the device: fetch constants (822FA5B4, 32 x 6 dwords from register 0x4800), float constants (822F365C vertex from
+# register 0x4000, pixel 256 after them at 822F3678), bools then loops (822F3770, 40 registers from 0x4900)
+Device_FetchConstants = 0x400
+Device_VsConstants = 0x700
+Device_BoolConstants = 0x2700
+Device_LoopConstants = 0x2720
+# the register shadow, a bank per 0x80 registers from 0x2000 (DrawVertices 822F37BC, 822F3794, 822F3740, 822F36F8,
+# 822F37E8, 822F3814, 822F383C; 0x2081 and 0x2082, the scissor, at 822E8F88)
+Device_Reg2000 = 0x2800
+Device_Reg2080 = 0x2840
+Device_Reg2100 = 0x284C
+Device_Reg2180 = 0x28A0
+Device_Reg2200 = 0x28B4
+Device_Reg2280 = 0x28E4
+Device_Reg2300 = 0x2938
+Device_Reg2380 = 0x29D0
+# fences (D3DQuery_GetData 822ED5E0): writeback block pointer ([0] last fence passed), next fence, flags (bit 1
+# fences written by the CPU, 822ED5C0)
+Device_Writeback = 0x2A10
+Device_Fence = 0x2A1C
+Device_GpuFlags = 0x2A39
+Device_GpuFlagCpuFences = 2
+# the kick in MakeSpace writes the next fence (822F291C to 822F21E0, which adds 2 at 822F22B4)
+Device_KickFences = 1
+# flush 822FB4B0 reads the declaration (822FB4EC) and the shaders (822FB4E8, 822FB4D0)
+Device_VertexDeclaration = 0x2D10
+Device_PixelShader = 0x3080
+Device_VertexShader = 0x3084
+# DrawIndexedVertices 822F3C84; ClearF 822F7668 (colour 0) and 822F7674 (depth)
+Device_IndexBuffer = 0x2F84
+Device_RenderTargets = 0x2F88
+Device_DepthStencil = 0x2F98
+# stride / 4 per stream (BeginVertices 822F3128 sets stream 0's)
+Device_StreamStrides = 0x2FE0
+# BeginVertices 822F30F0 leaves its draw packet's end here (822F3588), DrawVerticesUP moves the ring write to it
+# (822F35FC)
+Device_VerticesEnd = 0x3314
+# the command ring: write pointer and limit (822F3890), and as the ring is set up at 822F2F40: base, segment size,
+# segment start, the segment's end
+Device_RingWrite = 0x28
+Device_RingSegmentEnd = 0x2C
+Device_RingLimit = 0x30
+Device_RingBase = 0x34AC
+Device_RingSegment = 0x34B4
+Device_RingSegmentStart = 0x34C4
+# vertical blank (interrupt handler 822F1918, at 822F19E0 to 822F1A14): callback, count, count at the swap wait's
+# end, swap wait, swaps
+Device_Vblank = 0x3B10
+# predicated tiling (BeginTiling 822F8FE0, EndTiling 822F94D8, SetPredication 822F8E58): flags byte and its tiling
+# bit (822F9398), tile count (822F9108), tile rects (16 bytes each, 822F9518) and their top left aligned to 32
+# (8 bytes each, 822F9178 to 822F918C); SetViewport 822E8FC8 sizes to the extent (x then y, 822E909C) while the
+# targets equal those saved at BeginTiling (822F93A8: the first target, then colour 0 to 3 and depth)
+Device_TilingFlags = 0x2A38
+Device_TilingOn = 0x20
+Device_TileCount = 0x30B8
+Device_TileRects = 0x30BC
+Device_TileRectsAligned = 0x31AC
+Device_TileRectsAlignedStride = 8
+Device_TilingTargets = 0x30A0
+Device_TilingExtent = 0x3264
+# Swap 822F4C4C reads the front buffer's fetch constant: dword 1 at +0x20, dword 2 at +0x24
+Texture_FetchConstant = 0x1C
+# shader objects: the block listing the float literals the library has the GPU load at the draw, and the CPU address
+# their data offsets count from (pixel 822FB5B8, vertex 822FB838; loader 822FB2B0)
+PixelShader_Literals = 0x28
+PixelShader_LiteralBase = 0x18
+VertexShader_Literals = 0x368
+VertexShader_LiteralBase = 0x1C
+# the literal list: bytes of entries, and the entries (822FB2D4, 822FB2D8)
+ShaderLiterals_Bytes = 0x18
+ShaderLiterals_Entries = 0x20
+# CreateVertexDeclaration 822E6650: count at 822E66E4, elements of 12 bytes at 822E6700
+VertexDeclaration_Count = 0x18
+VertexDeclaration_Elements = 0x34
+# index buffer (DrawIndexedVertices 822F3CF8, 822F3D0C): format (bit 31 32 bit indices at 822F3D28, endian at 29,
+# 822F3D34), CPU address
+IndexBuffer_Format = 0x0
+IndexBuffer_Address = 0x18
+IndexBuffer_Endian = 29
+# D3DQuery_GetData 822ED5AC
+Query_Type = 0x4
+# shader containers (0x102A10xx): the header field holding the info block's offset (vertex shader setup 822E63CC),
+# then the info block: code offset (822E63E4), skipped words and element count (822E63EC, 822E63F0), elements from
+# (9 + skipped) words in. The other info words as the containers in the image hold them (820014E0, 82002540).
+Shader_Magic = 0x102A10
+Shader_Info = 0x18
+ShaderInfo_Code = 0x0
+ShaderInfo_CodeSize = 0x4
+ShaderInfo_ProgramControl = 0x8
+ShaderInfo_ContextMisc = 0xC
+ShaderInfo_Interpolators = 0x14
+PixelInfo_Inputs = 0x20
+VertexInfo_Skip = 0x18
+VertexInfo_ElementCount = 0x1C
+VertexInfo_OutputCount = 0x20
+VertexInfo_Elements = 0x24
+# XAudio source voice types past 1 (16 bit PCM), as the title's sound code picks them at 823BEEC0 to 823BEEDC:
+# 8 bit PCM, float, XMA
+XAudio_SourcePcm8 = 2
+XAudio_SourceFloat = 0
+XAudio_SourceXma = 4
+# source voice init: packet done callback (the title sets it at 821CD1E0) and the word the library keeps beside it
+# (822C32D8); the packet's context (the title sets it at 821CD4A8, its callback reads it at 821CD080)
+XAudio_SourceDoneCallback = 0x50
+XAudio_SourceDoneContext = 0x58
+XAudio_PacketContext = 0x54
+
+# voices as guest objects: vtable slots read from the wrappers 822BF528 to 822BFB08, the source part at +0x4C
+XAudio_VoiceSourcePart = 0x4C
+XAudioVoiceSlot_AddRef = 0x4
+XAudioVoiceSlot_Release = 0x8
+XAudioVoiceSlot_SetEffectParam = 0x20
+XAudioVoiceSlot_SetVoiceOutputVolume = 0x28
+XAudioVoiceSlot_GetVoiceState = 0x30
+XAudioVoiceSlot_Stop = 0x3C
+XAudioVoiceSlot_SetVolume = 0x5C
+XAudioSourceSlot_SubmitPacket = 0x1C
+XAudioSourceSlot_Discontinuity = 0x38
+XAudioSourceSlot_GetPacketPosition = 0x3C
+XAudioSourceSlot_SetPacketPosition = 0x40
+XAudioSourceSlot_SetPacketLoopCount = 0x48
+XAudioSourceSlot_GetStreamPosition = 0x50
+XAudioSourceSlot_SetPitch = 0x60
