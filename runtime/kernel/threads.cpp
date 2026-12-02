@@ -320,7 +320,8 @@ void UseHostCores() {
 void QueueApc(Thread& t, uint32_t routine, uint32_t a1, uint32_t a2, uint32_t a3) {
     {
         std::lock_guard<std::mutex> lock(t.apc_lock);
-        t.apcs.push_back({routine, a1, a2, a3});
+        // the low bits are no part of a code address: XAPI sets bit 0 on the routine of a file's completion
+        t.apcs.push_back({routine & ~3u, a1, a2, a3});
     }
     std::lock_guard<std::mutex> lock(DispatchLock());
     SignalChanged();

@@ -78,6 +78,9 @@ XAM_EXPORT(0x2EE, XamUserCreateAchievementEnumerator) {
 
 // (user, title, small picture id, large picture id, count, overlapped): XUserAwardGamerPicture, no pictures to award
 XAM_EXPORT(0x2F0, XamWriteGamerTile) { return Complete(a[5], kErrorSuccess); }
+// (key, title id out, large picture id out, small picture id out): the profile has no gamer picture to name, so a
+// title reads none
+XAM_EXPORT(0x30A, XamParseGamerTileKey) { return kErrorNotFound; }
 
 namespace {
 

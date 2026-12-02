@@ -251,4 +251,21 @@ KERNEL_EXPORT(0x231, XMAIsInputBuffer1Valid) {
     return WithContext(a[0], 0, [](Context& c) { return uint32_t(c.input_valid[1]); });
 }
 
+// (context, offset): where the decoder reads next in the input buffer, in bits; packets are decoded whole
+KERNEL_EXPORT(0x237, XMASetInputBufferReadOffset) {
+    uint32_t packet = a[1] / kPacketBits;
+    return WithContext(a[0], kFail, [packet](Context& c) {
+        if (c.packets[c.current] && packet >= c.packets[c.current]) return kFail;
+        if (packet != c.packet && c.decoder) c.decoder->Jump();
+        c.packet = packet;
+        return kOk;
+    });
+}
+
+// the bit after the header of the packet read next
+KERNEL_EXPORT(0x238, XMAGetInputBufferReadOffset) {
+    constexpr uint32_t kHeaderBits = 32;
+    return WithContext(a[0], 0, [](Context& c) { return c.packet * kPacketBits + kHeaderBits; });
+}
+
 }  // namespace kernel

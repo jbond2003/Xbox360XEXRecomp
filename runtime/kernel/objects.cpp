@@ -9,6 +9,7 @@ namespace kernel {
 
 struct Waiter {
     std::condition_variable cv;
+    const Object* pulsed = nullptr;  // the event a pulse released this wait with
 };
 
 namespace {
@@ -260,6 +261,11 @@ static uint32_t WaitFor(const std::vector<ObjectRef>& objs, bool wait_all, int64
                     return kWait0 + uint32_t(i);
                 }
         }
+        // a pulse releases the waits blocked at that moment and leaves the event as it was
+        if (queued.w.pulsed && !wait_all) {
+            for (size_t i = 0; i < objs.size(); i++)
+                if (objs[i].get() == queued.w.pulsed) return kWait0 + uint32_t(i);
+        }
         if (alertable && self) {
             bool pending;
             {
@@ -298,6 +304,19 @@ int32_t SetEvent(Object& o) {
     int32_t old = o.signal;
     SetSignal(o, 1);
     Wake(o);
+    return old;
+}
+
+// every wait blocked on a manual reset event, one on an auto reset event; the event ends not signalled
+int32_t PulseEvent(Object& o) {
+    std::lock_guard<std::mutex> lock(g_dispatch);
+    int32_t old = o.signal;
+    for (Waiter* w : o.waiters) {
+        w->pulsed = &o;
+        w->cv.notify_one();
+        if (!o.notification) break;
+    }
+    SetSignal(o, 0);
     return old;
 }
 

@@ -312,7 +312,8 @@ KERNEL_EXPORT(0xBD, MmFreePhysicalMemory) {
 
 KERNEL_EXPORT(0xBE, MmGetPhysicalAddress) { return mem::PhysicalFromVirtual(a[0]); }
 KERNEL_EXPORT(0xC5, MmQueryAllocationSize) { return mem::AllocationSize(a[0]); }
-KERNEL_EXPORT(0xC4, MmQueryAddressProtect) { return 4; }  // PAGE_READWRITE
+// PAGE_READWRITE for memory that is there, no access past it: a title walks up its stack until the answer changes
+KERNEL_EXPORT(0xC4, MmQueryAddressProtect) { return mem::IsCommitted(a[0]) ? 4 : 0; }
 // (address, size, protect): titles set the caching of physical pages, host pages stay read write
 KERNEL_EXPORT(0xC7, MmSetAddressProtect) { return 0; }
 
@@ -384,6 +385,15 @@ KERNEL_EXPORT(0xF6, NtSetEvent) {
     ObjectRef o = FromHandle(a[0]);
     if (!o) return kInvalidHandle;
     int32_t prev = SetEvent(*o);
+    if (a[1]) W32(a[1], uint32_t(prev));
+    return kSuccess;
+}
+
+// (handle, previous state out)
+KERNEL_EXPORT(0xE2, NtPulseEvent) {
+    ObjectRef o = FromHandle(a[0]);
+    if (!o) return kInvalidHandle;
+    int32_t prev = PulseEvent(*o);
     if (a[1]) W32(a[1], uint32_t(prev));
     return kSuccess;
 }
