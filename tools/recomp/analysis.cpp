@@ -184,6 +184,12 @@ void Clobber(Regs& s, const Insn& i) {
 }
 
 void Step(Regs& s, const Insn& i) {
+    // a call leaves the volatile registers as the callee did: a constant set for it before is not the value after
+    bool call = (i.op == Op::b || i.op == Op::bc || i.op == Op::bcctr || i.op == Op::bclr) && i.Link();
+    if (call) {
+        for (uint32_t r : {0u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u}) s.r[r] = Value::Symbol(Mix(i.addr, 0xCA11 + r));
+        return;
+    }
     switch (i.op) {
         case Op::addis:
             s.r[i.Rt()] = Add(s.Base(i.Ra()), Value::Const(i.Uimm() << 16), i);
