@@ -54,5 +54,7 @@ std::recursive_mutex& UiLock() {
 }
 
 void Pace() {}
+void WaitWhileUnfocused() {}
+uint32_t BootLanguage() { return kEnglish; }
 
 }  // namespace app

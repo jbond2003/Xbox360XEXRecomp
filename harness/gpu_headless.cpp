@@ -12,9 +12,9 @@ namespace {
 class HeadlessBackend final : public Backend {
 public:
     bool Init(uint32_t, uint32_t) override { return true; }
-    void Draw(const State&, const DrawArgs&) override {}
-    void Clear(const State&, uint32_t, const float*, float, uint32_t, const Rect*) override {}
-    void Resolve(const State&, const ResolveArgs&) override {}
+    void Draw(const State&, const DrawArgs&) override { harness::g_draws++; }
+    void Clear(const State&, uint32_t, const float*, float, uint32_t, const Rect*) override { harness::g_draws++; }
+    void Resolve(const State&, const ResolveArgs&) override { harness::g_draws++; }
     void Present(const uint32_t*) override {
         if (harness::g_frames++ == 0) LOGR("harness: first frame");
     }
@@ -37,6 +37,14 @@ std::unique_ptr<Backend> CreateRenderer(app::Renderer) { return CreateBackend();
 void NoRenderer() {
     LOGE("harness: no renderer");
     kernel::Shutdown(1);
+}
+
+// stand in for the shader cache's hash (gpu/compiler.cpp): FNV-1a, 64 bit
+uint64_t Hash64(const void* data, size_t n, uint64_t seed) {
+    uint64_t h = 0xCBF29CE484222325ull ^ seed;
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x100000001B3ull;
+    return h;
 }
 
 }  // namespace gpu

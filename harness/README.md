@@ -37,6 +37,7 @@ Environment:
 - `SCRIPT` pad script: lines of `frame buttons [frames held]` (default 8), `#` comments, buttons joined with `+`:
   `UP DOWN LEFT RIGHT START BACK A B X Y LB RB LT RT LS RS LSU LSD LSL LSR`. Frames are presented frames.
 - `cmd` file in the run folder: `buttons [frames held]`, pressed once when read
+- `HARNESS_STATS=N` a log line every N seconds: frames presented and the draws since the last line
 - `XEX_PERF` as on Windows
 
 The log names the first presented frame (`harness: first frame`).

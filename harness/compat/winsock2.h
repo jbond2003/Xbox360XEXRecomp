@@ -41,6 +41,9 @@ inline int ioctlsocket(SOCKET s, long cmd, u_long* v) {
 }
 inline int WSAIoctl(SOCKET, DWORD, void*, DWORD, void*, DWORD, DWORD*, void*, void*) { return 0; }
 inline void Sleep(DWORD ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+inline uint64_t GetTickCount64() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 struct ws_fd_set { unsigned fd_count; SOCKET fd_array[64]; };
 #define fd_set ws_fd_set
 #undef FD_ZERO

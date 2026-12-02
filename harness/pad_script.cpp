@@ -112,4 +112,6 @@ void Rumble(int port, uint16_t left, uint16_t right) {
     if (app::kGame.rumble) app::kGame.rumble(port, left, right);
 }
 
+int KeyboardPort() { return -1; }
+
 }  // namespace input

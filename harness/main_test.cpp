@@ -1,5 +1,6 @@
 // headless host: <exe> <game folder> [--instance N], run from the folder that gets logs, hdd and cap
 // the game folder may come from GAME_DIR instead
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 
 #include "app/app.h"
 #include "core/log.h"
+#include "harness.h"
 #include "image_symbols.h"
 #include "kernel/kernel.h"
 #include "xex/package.h"
@@ -43,8 +45,18 @@ int main(int argc, char** argv) {
         update.assign(std::istreambuf_iterator<char>(p), {});
     }
     if (!kernel::Boot(xex, update, IMAGE_XEX, game, (app::ExeDir() / hdd).string())) return 1;
-    for (;;) {
+    // with HARNESS_STATS set, a line every that many seconds: frames presented so far and the draws, clears and
+    // resolves since the last line
+    int every = std::getenv("HARNESS_STATS") ? std::max(std::atoi(std::getenv("HARNESS_STATS")), 1) : 0;
+    uint64_t draws = 0;
+    for (int second = 1;; second++) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (every && second % every == 0) {
+            uint64_t now = harness::g_draws;
+            LOGR("harness: frame %llu, %llu draws since", static_cast<unsigned long long>(harness::g_frames.load()),
+                 static_cast<unsigned long long>(now - draws));
+            draws = now;
+        }
         logx::Flush();
     }
 }
