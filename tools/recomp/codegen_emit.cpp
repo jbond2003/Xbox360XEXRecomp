@@ -320,6 +320,11 @@ void CodeGen::EmitCall(const Insn& i, uint32_t target) {
         Line(Fmt("\tPPC_SPILL; ppc_jump_mark(uint32_t(ctx.r[3]), &jump_%08X); %s(ctx, base); "
                  "setjmp(jump_%08X); PPC_RELOAD;",
                  i.addr, Sub(target).c_str(), i.addr));
+    } else if (auto out = an_.cfg.symbols.find("Crt_LongJmp"); out != an_.cfg.symbols.end() && out->second == target) {
+        // it comes back only when the title switched stacks by it and was switched back (xdk::g_long_jump): the
+        // registers are the context's then, and the caller of this function is where the title goes on
+        callees_.push_back(target);
+        Line(Fmt("\tPPC_SPILL; %s(ctx, base); return;", Sub(target).c_str()));
     } else if (f == an_.functions.end()) {
         unknown_calls_ = true;
         Line(Fmt("\tPPC_SPILL; ppc_icall(ctx, base, 0x%Xu); PPC_RELOAD;", target));
@@ -443,7 +448,8 @@ void CodeGen::EmitFallthrough(uint32_t next) {
         Line("\t" + TailCall(next));
         reachable_ = false;
     } else {
-        Line(Fmt("\tPPC_SPILL; ppc_trap(ctx, 0x%Xu, \"ran off the decoded code\");", next));
+        // a trap, unless a call that never returns as the title wrote it came back from a switch of stacks
+        Line(Fmt("\tPPC_SPILL; ppc_ran_off(ctx, 0x%Xu); return;", next));
     }
 }
 

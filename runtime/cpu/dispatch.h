@@ -33,6 +33,11 @@ const Module* LoadModule(const std::string& name);
 // whether calls into the module's code range reach its functions: on while the title has it loaded
 void EnableModule(const Module* module, bool on);
 
+// A title that switches stacks itself (script threads that wait by longjmp) is switched back inside the call it made
+// to leave, a call its code never returns from. Called there, the next body that runs off its end behind that call
+// returns to its caller instead of trapping.
+void CameBack();
+
 // [xex] releases: the loaded image's XDK layout values by key, which image_symbols.h's XDK_ names read
 constexpr uint32_t kMaxLayoutKeys = 256;
 extern uint32_t g_layout[kMaxLayoutKeys];

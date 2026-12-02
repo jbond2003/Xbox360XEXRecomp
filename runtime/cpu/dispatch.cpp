@@ -448,6 +448,22 @@ void ppc_trap(PPCContext& ctx, uint32_t va, const char* what) {
     std::abort();
 }
 
+namespace {
+thread_local bool t_came_back = false;  // the next body to run off its end returns
+}
+
+namespace dispatch {
+void CameBack() { t_came_back = true; }
+}  // namespace dispatch
+
+void ppc_ran_off(PPCContext& ctx, uint32_t va) {
+    if (t_came_back) {
+        t_came_back = false;
+        return;
+    }
+    ppc_trap(ctx, va, "ran off the decoded code");
+}
+
 void ppc_trace(PPCContext& ctx, uint32_t va, bool entry) {
     if (!entry) {
         LOGR("trace %08X returned %08llX", va, (unsigned long long)ctx.r[3]);

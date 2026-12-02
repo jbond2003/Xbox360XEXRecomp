@@ -260,6 +260,9 @@ inline void ppc_dcbz(uint8_t* base, uint32_t a, uint32_t line) { std::memset(bas
 PPC_HOST_API void ppc_icall(PPCContext& ctx, uint8_t* base, uint32_t target);
 PPC_HOST_API void ppc_jump_ctr(PPCContext& ctx, uint8_t* base);
 [[noreturn]] PPC_HOST_API void ppc_trap(PPCContext& ctx, uint32_t va, const char* what);
+// the body ran past its last instruction: a trap, unless dispatch::CameBack() said a call the title never returns
+// from did return, which the caller of the body then goes on from
+PPC_HOST_API void ppc_ran_off(PPCContext& ctx, uint32_t va);
 PPC_HOST_API void ppc_trace(PPCContext& ctx, uint32_t va, bool entry);
 PPC_HOST_API void ppc_syscall(PPCContext& ctx, uint8_t* base);
 PPC_HOST_API uint64_t ppc_mfspr(PPCContext& ctx, uint32_t spr);
