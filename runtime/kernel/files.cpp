@@ -36,6 +36,7 @@ enum : uint32_t { kOpened = 1, kCreated = 2, kOverwritten = 3, kExists = 4, kDoe
 // CreateOptions
 constexpr uint32_t kDirectoryFile = 0x1;
 constexpr uint32_t kNonDirectoryFile = 0x40;
+constexpr uint32_t kSynchronousIo = 0x10 | 0x20;  // FILE_SYNCHRONOUS_IO_ALERT, FILE_SYNCHRONOUS_IO_NONALERT
 constexpr uint32_t kDeleteOnClose = 0x1000;
 constexpr uint32_t kAttributeDirectory = 0x10;
 constexpr uint32_t kAttributeNormal = 0x80;
@@ -125,6 +126,7 @@ struct File : Object {
     size_t next = 0;
     bool listed = false;
     bool delete_on_close = false;
+    bool overlapped = false;  // opened without a synchronous option: a transfer returns pending
     std::mutex io;  // threads sharing a handle: seek and transfer stay together
     File() : Object(ObjType::File) {}
     ~File() override;
@@ -422,6 +424,7 @@ uint32_t OpenOnDisc(const Disc::Entry* e, const OpenRequest& r) {
         return kFileIsADirectory;
     }
     auto f = std::make_shared<File>();
+    f->overlapped = !(r.options & kSynchronousIo);
     f->xbox = Normalize(r.name);
     f->entry = e;
     f->dir = e->dir;
@@ -473,6 +476,7 @@ uint32_t OpenDirectory(const std::string& host, bool exists, const OpenRequest& 
         return kFileIsADirectory;
     }
     auto f = std::make_shared<File>();
+    f->overlapped = !(r.options & kSynchronousIo);
     f->host = host;
     f->xbox = Normalize(r.name);
     f->dir = true;
@@ -531,6 +535,7 @@ uint32_t OpenHostFile(const std::string& host, bool exists, const OpenRequest& r
         return kAccessDenied;
     }
     auto f = std::make_shared<File>();
+    f->overlapped = !(r.options & kSynchronousIo);
     f->host = host;
     f->xbox = Normalize(r.name);
     f->fp = fp;
@@ -636,7 +641,10 @@ uint32_t Transfer(const Args& a, bool write, bool segments) {
     f->pos = pos + n;
     if (write && n < len) return Finish(*f, kDiskFull, n, c);
     if (!write && len && !n) return Finish(*f, kEndOfFile, 0, c);
-    return Finish(*f, kSuccess, n, c);
+    // the console answers pending on a file open for overlapped transfers, also when the transfer is already
+    // done: ReadFile then fails with ERROR_IO_PENDING, which titles that only take that answer wait for
+    Finish(*f, kSuccess, n, c);
+    return f->overlapped ? kPending : kSuccess;
 }
 
 }  // namespace
