@@ -537,9 +537,10 @@ void Streams(uint32_t dev, ShaderEntry& vs, uint32_t up_data, uint32_t up_bytes,
 // the float constants a shader's compiler fixed, which the library has the GPU load from the shader's data as the
 // draw binds it: written over the device's constants, as the GPU's are
 void LoadLiterals(uint32_t dev, uint32_t shader, uint32_t block_at, uint32_t base_at) {
-    constexpr uint32_t kListAt = 0x14;     // block: offset of the list
-    constexpr uint32_t kListBytes = 0x10;  // list: bytes of entries, which follow
-    constexpr uint32_t kEntries = 0x14;
+    constexpr uint32_t kListAt = 0x14;  // block: offset of the list
+    // list: bytes of entries, and the entries; where a build keeps them elsewhere its layout says so
+    XDK_VALUE kListBytes = XDK_ShaderLiterals_Bytes != xdk::kUnknown ? XDK_ShaderLiterals_Bytes : 0x10;
+    XDK_VALUE kEntries = XDK_ShaderLiterals_Entries != xdk::kUnknown ? XDK_ShaderLiterals_Entries : 0x14;
     constexpr uint32_t kEntryBytes = 8;
     constexpr uint32_t kConstDwords = 512 * 4;
     if (!shader) return;
