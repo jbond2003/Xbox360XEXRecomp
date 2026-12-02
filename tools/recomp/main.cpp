@@ -188,7 +188,8 @@ static bool LoadOverrides(const toml::table& t, Config& cfg) {
 //   [[function]] at, end  an entry decoded no further than end (exclusive)
 //   [[switch]] at, targets  the targets of a bctr, replacing table detection
 //   [xex] xdk = build  includes <--xdk folder>/<build>/layout.toml
-//   [xex] module = true  the image is a module the title loads with XexLoadImage: its own code DLL
+//   [xex] module = true  the image is a module the title loads with XexLoadImage (<config name>.dll or .xex): its
+//     functions and tables carry the config's name, so one library can hold every module of a title
 //   [xex] releases = ["<config>", ...]  other releases the executable runs; XDK_ values come from the DLL
 //   [xex] release_of = "<config>"  this config is a release of that one: its names, at this image's addresses
 //   [[update]] sha1, [update.addresses], [update.data]  a title update package the image may be built patched with
@@ -502,6 +503,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     fs::path out_dir = args.size() > 2 ? fs::path(args[2]) : root / cfg.out_dir;
+    // a module is known by its config's name, which is the name of the file the title loads
+    if (cfg.module) cfg.module_name = cfg_path.stem().string();
     if (!cfg.release_of.empty()) return BuildRelease(cfg, cfg_path, xdk_dir, root / "src", img, out_dir) ? 0 : 1;
     for (auto& [name, va] : cfg.symbols)
         if (va) cfg.overridden.insert(va);

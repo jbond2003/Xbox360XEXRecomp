@@ -22,12 +22,14 @@ PPCFunc* const* Table();  // for PPCContext::table
 PPCFunc* const* Imports();  // for PPCContext::imports
 uint32_t HostThunk(PPCFunc* fn);
 
-// The code of a module the title loads beside its executable (XexLoadImage), from its own library next to the
-// executable: <exe>.<name>.dll, built from a config with [xex] module = true.
+// The code of a module the title loads beside its executable (XexLoadImage), built from a config with [xex] module =
+// true and named after it. It comes from a library next to the executable: <exe>.<name>.dll, or the one library
+// SetModuleLibrary names for every module, <exe>.<library>.dll.
 struct Module {
     uint32_t image_base = 0;
     uint32_t entry = 0;
 };
+void SetModuleLibrary(const std::string& name);  // before the title loads a module
 // loads the library once and binds its imports; null when there is none or it is not a module's
 const Module* LoadModule(const std::string& name);
 // whether calls into the module's code range reach its functions: on while the title has it loaded

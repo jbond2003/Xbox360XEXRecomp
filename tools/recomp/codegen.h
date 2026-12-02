@@ -119,6 +119,7 @@ private:
 
     // functions and their files
     std::string Sub(uint32_t entry) const;  // sub_X, a function as the executable names it
+    std::string Raw(uint32_t entry) const;
     const Config& SymbolConfig() const;     // the config the executable's symbols come from
     void Summarize(const std::vector<uint32_t>& funcs);
     const Summary* Exact(uint32_t target) const;

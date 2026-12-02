@@ -189,40 +189,53 @@ function(add_xex_image target xex config partitions game_dir)
         COMMAND ${CMAKE_COMMAND} -E rm -f ${XEX_COMPILER_DIR}/work/${target}/built.txt)
 endfunction()
 
-# The code of a module the title loads beside its executable with XexLoadImage (a config with [xex] module = true and
-# library = "<target>.<name>.dll", out = "generated/<name>"): its own DLL beside the executable, which the runtime
-# loads when the title loads the module. Expects assets/<file>, the module as the game ships it.
-function(add_xex_module target name file config partitions)
-    set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/generated/${name})
-    set(GEN_SOURCES ${GEN}/ppc_func_mapping.cpp)
+# The code of the modules a title loads beside its executable with XexLoadImage, all in one library beside the
+# executable: <target>.<library>.dll, which the game names with dispatch::SetModuleLibrary("<library>"). Each name is
+# a module: config/<name>.toml with [xex] module = true and out = "generated/<name>", <partitions> partitions each.
+function(add_xex_modules target library partitions)
+    set(sources)
+    set(stamps)
+    set(exports "LIBRARY ${target}.${library}.dll\nEXPORTS\n")
     math(EXPR last "${partitions} - 1")
-    foreach(i RANGE ${last})
-        list(APPEND GEN_SOURCES ${GEN}/ppc_recomp.${i}.cpp)
+    file(GLOB layouts CONFIGURE_DEPENDS ${XEX_SDK_DIR}/xdk/*/*.toml)
+    foreach(name ${ARGN})
+        set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/generated/${name})
+        set(GEN_SOURCES ${GEN}/ppc_func_mapping.cpp)
+        foreach(i RANGE ${last})
+            list(APPEND GEN_SOURCES ${GEN}/ppc_recomp.${i}.cpp)
+        endforeach()
+        add_custom_command(
+            OUTPUT ${GEN}/codegen.stamp
+            BYPRODUCTS ${GEN_SOURCES} ${GEN}/ppc_recomp_shared.h ${GEN}/image_symbols.h
+            COMMAND xex_recomp config/${name}.toml --xdk ${XEX_SDK_DIR}/xdk
+            COMMAND ${CMAKE_COMMAND} -E touch ${GEN}/codegen.stamp
+            DEPENDS xex_recomp ${CMAKE_CURRENT_SOURCE_DIR}/config/${name}.toml ${layouts}
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+            COMMENT "Recompiling ${name}"
+            VERBATIM)
+        # each module's own headers: the generated files of every module have the same names
+        set_source_files_properties(${GEN_SOURCES} PROPERTIES GENERATED TRUE INCLUDE_DIRECTORIES ${GEN})
+        list(APPEND sources ${GEN_SOURCES})
+        list(APPEND stamps ${GEN}/codegen.stamp)
+        # the tables the runtime finds a module by
+        foreach(table PPCFuncMappings PPCImports PPCModuleImports PPCCodeBase PPCCodeEnd PPCImageBase PPCEntryPoint)
+            string(APPEND exports "    ${table}_${name} DATA\n")
+        endforeach()
     endforeach()
-    file(GLOB configs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/config/${config} ${XEX_SDK_DIR}/xdk/*/*.toml)
-    add_custom_command(
-        OUTPUT ${GEN}/codegen.stamp
-        BYPRODUCTS ${GEN_SOURCES} ${GEN}/ppc_recomp_shared.h ${GEN}/image_symbols.h ${GEN}/exports.def
-        COMMAND xex_recomp config/${config} --xdk ${XEX_SDK_DIR}/xdk
-        COMMAND ${CMAKE_COMMAND} -E touch ${GEN}/codegen.stamp
-        DEPENDS xex_recomp ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${file}
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        COMMENT "Recompiling ${file}"
-        VERBATIM)
-    add_custom_target(recompile_${target}_${name} DEPENDS ${GEN}/codegen.stamp)
+    set(def ${CMAKE_CURRENT_BINARY_DIR}/${target}.${library}.def)
+    file(WRITE ${def} "${exports}")
+    add_custom_target(recompile_${target}_${library} DEPENDS ${stamps})
     # built as the executable's own code DLL is
-    add_library(${target}_${name}_code SHARED ${GEN_SOURCES})
-    set_target_properties(${target}_${name}_code PROPERTIES OUTPUT_NAME ${target}.${name} SUFFIX .dll PREFIX ""
-        CXX_EXTENSIONS OFF)
-    set_source_files_properties(${GEN_SOURCES} PROPERTIES GENERATED TRUE)
-    add_dependencies(${target}_${name}_code recompile_${target}_${name})
-    target_include_directories(${target}_${name}_code PRIVATE ${XEX_SDK_DIR}/runtime ${GEN})
-    target_include_directories(${target}_${name}_code SYSTEM PRIVATE ${XEX_SDK_DIR}/runtime/cpu/freestanding)
-    target_compile_definitions(${target}_${name}_code PRIVATE PPC_GAME_CODE)
-    target_compile_options(${target}_${name}_code PRIVATE -fms-compatibility-version=19.40 -O2 -march=native
-        -ffp-contract=off -fno-math-errno -mno-stack-arg-probe -fno-strict-aliasing -nostdinc -nostdinc++ -w
+    set(code ${target}_${library}_code)
+    add_library(${code} SHARED ${sources})
+    set_target_properties(${code} PROPERTIES OUTPUT_NAME ${target}.${library} SUFFIX .dll PREFIX "" CXX_EXTENSIONS OFF)
+    add_dependencies(${code} recompile_${target}_${library})
+    target_include_directories(${code} PRIVATE ${XEX_SDK_DIR}/runtime)
+    target_include_directories(${code} SYSTEM PRIVATE ${XEX_SDK_DIR}/runtime/cpu/freestanding)
+    target_compile_definitions(${code} PRIVATE PPC_GAME_CODE)
+    target_compile_options(${code} PRIVATE -fms-compatibility-version=19.40 -O2 -march=native -ffp-contract=off
+        -fno-math-errno -mno-stack-arg-probe -fno-strict-aliasing -nostdinc -nostdinc++ -w
         "SHELL:-mllvm -inline-threshold=500")
-    target_link_libraries(${target}_${name}_code PRIVATE ${target})
-    target_link_options(${target}_${name}_code PRIVATE -fuse-ld=lld -Wl,/noentry,/nodefaultlib,/opt:noicf
-        -Wl,/def:${GEN}/exports.def)
+    target_link_libraries(${code} PRIVATE ${target})
+    target_link_options(${code} PRIVATE -fuse-ld=lld -Wl,/noentry,/nodefaultlib,/opt:noicf -Wl,/def:${def})
 endfunction()

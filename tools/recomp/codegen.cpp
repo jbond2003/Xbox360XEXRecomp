@@ -1,3 +1,4 @@
+#include <cstring>
 #include "codegen.h"
 
 #include <algorithm>
@@ -120,10 +121,16 @@ void CodeGen::EmitHooks(uint32_t va, bool after) {
     }
 }
 
+// sub_<address>, a module's sub_<module>_<address>
+std::string CodeGen::Raw(uint32_t entry) const {
+    if (an_.cfg.module_name.empty()) return Fmt("sub_%08X", entry);
+    return Fmt("sub_%s_%08X", an_.cfg.module_name.c_str(), entry);
+}
+
 std::string CodeGen::Sub(uint32_t entry) const {
-    if (!canon_) return Fmt("sub_%08X", entry);
+    if (!canon_) return Raw(entry);
     auto it = canon_->names.find(entry);
-    return it != canon_->names.end() ? Fmt("sub_%08X", it->second) : Fmt("upd_%08X", entry);
+    return it != canon_->names.end() ? Raw(it->second) : Fmt("upd_%08X", entry);
 }
 
 const Config& CodeGen::SymbolConfig() const { return canon_ ? *canon_->base : an_.cfg; }
@@ -144,7 +151,7 @@ void CodeGen::WriteSymbols(std::vector<uint32_t>& absent) const {
         s += Fmt("#define SYM_%s dispatch::Symbol(%u)\n#define HAS_%s %d\n", name.c_str(), index++, name.c_str(),
                  va ? 1 : 0);
         // the function and its recompiled body by name, for host overrides (xdk/hle.h)
-        s += Fmt("#define SUB_%s sub_%08X\n#define IMP_%s __imp__sub_%08X\n", name.c_str(), a, name.c_str(), a);
+        s += Fmt("#define SUB_%s %s\n#define IMP_%s __imp__%s\n", name.c_str(), Raw(a).c_str(), name.c_str(), Raw(a).c_str());
     }
     for (auto& [name, va] : cfg.data)
         s += Fmt("#define SYM_%s dispatch::Symbol(%u)\n#define HAS_%s %d\n", name.c_str(), index++, name.c_str(),
@@ -187,12 +194,23 @@ std::string CodeGen::SymbolTable(const std::vector<uint32_t>& absent) const {
     return s;
 }
 
+// what a code library exports
+static const char* const kTables[] = {"PPCFuncMappings", "PPCImports",      "PPCCodeBase", "PPCCodeEnd",
+                                      "PPCImageBase",    "PPCImageEnd",     "PPCEntryPoint", "PPCBodies",
+                                      "PPCExactCallees", "PPCSymbols",      "PPCUpdate",   "PPCLayout",
+                                      "PPCModuleImports"};
+
 void CodeGen::WriteShared(const std::vector<uint32_t>& funcs, const std::vector<uint32_t>& absent) const {
     std::string s = "#pragma once\n";
-    if (an_.cfg.module) s += "#define PPC_MODULE 1\n";
+    if (an_.cfg.module) {
+        s += "#define PPC_MODULE 1\n";
+        // the tables by the module's name too, before the runtime's headers declare them
+        for (const char* table : kTables)
+            s += Fmt("#define %s %s_%s\n", table, table, an_.cfg.module_name.c_str());
+    }
     s += "#include \"cpu/ppc_ops.h\"\n\n";
     for (uint32_t f : funcs) s += Fmt("PPC_EXTERN_FUNC(%s);\n", Sub(f).c_str());
-    for (uint32_t f : absent) s += Fmt("PPC_EXTERN_FUNC(sub_%08X);\n", f);
+    for (uint32_t f : absent) s += Fmt("PPC_EXTERN_FUNC(%s);\n", Raw(f).c_str());
     for (uint32_t f : funcs) s += Fmt("PPC_FUNC(__imp__%s);\n", Sub(f).c_str());
     std::map<std::string, bool> hooks;
     for (auto& [va, h] : an_.cfg.hooks) hooks.emplace(h.call, h.Returns());
@@ -276,10 +294,10 @@ void CodeGen::WriteMapping(const std::vector<uint32_t>& funcs, const std::vector
     for (uint32_t f : stubs)
         if (!bodies.count(f)) traps.push_back(f);
     for (const std::vector<uint32_t>* list : {&stubs, &absent})
-        for (uint32_t f : *list) s += Fmt("PPC_EXTERN_FUNC(__imp__sub_%08X);\n", f);
+        for (uint32_t f : *list) s += Fmt("PPC_EXTERN_FUNC(__imp__%s);\n", Raw(f).c_str());
     s += "\nPPCFunc* const PPCBodies[] = {\n";
     for (const std::vector<uint32_t>* list : {&stubs, &absent})
-        for (uint32_t f : *list) s += Fmt("\t__imp__sub_%08X,\n", f);
+        for (uint32_t f : *list) s += Fmt("\t__imp__%s,\n", Raw(f).c_str());
     s += "};\n\n";
     // 1 where calls rely on what the body reads and writes, in funcs order: such a function must not be overridden
     s += "const uint8_t PPCExactCallees[] = {";
@@ -289,8 +307,8 @@ void CodeGen::WriteMapping(const std::vector<uint32_t>& funcs, const std::vector
     }
     s += "\n};\n";
     for (uint32_t f : traps) {
-        s += Fmt("\nPPC_FUNC(__imp__sub_%08X) { ppc_trap(ctx, 0x%Xu, \"not in this image\"); }\n", f, f);
-        s += Fmt("PPC_WEAK_FUNC(sub_%08X, __imp__sub_%08X)\n", f, f);
+        s += Fmt("\nPPC_FUNC(__imp__%s) { ppc_trap(ctx, 0x%Xu, \"not in this image\"); }\n", Raw(f).c_str(), f);
+        s += Fmt("PPC_WEAK_FUNC(%s, __imp__%s)\n", Raw(f).c_str(), Raw(f).c_str());
     }
     s += "\n" + SymbolTable(absent);
     WriteIfChanged(out_ / "ppc_func_mapping.cpp", s);
@@ -300,12 +318,12 @@ void CodeGen::WriteMapping(const std::vector<uint32_t>& funcs, const std::vector
 void CodeGen::WriteDefs() const {
     std::string library = Fmt("LIBRARY %s\nEXPORTS\n", an_.cfg.library.c_str());
     std::string exports;
-    for (const char* table : {"PPCFuncMappings", "PPCImports", "PPCCodeBase", "PPCCodeEnd", "PPCImageBase",
-                              "PPCImageEnd", "PPCEntryPoint", "PPCBodies", "PPCExactCallees", "PPCSymbols",
-                              "PPCUpdate"})
-        exports += Fmt("    %s DATA\n", table);
-    if (!an_.cfg.layout_keys.empty()) exports += "    PPCLayout DATA\n";
-    if (an_.cfg.module) exports += "    PPCModuleImports DATA\n";
+    std::string suffix = an_.cfg.module ? "_" + an_.cfg.module_name : "";
+    for (const char* table : kTables) {
+        bool has = std::strcmp(table, "PPCLayout") ? std::strcmp(table, "PPCModuleImports") || an_.cfg.module
+                                                   : !an_.cfg.layout_keys.empty();
+        if (has) exports += Fmt("    %s%s DATA\n", table, suffix.c_str());
+    }
     WriteIfChanged(out_ / "exports.def", library + exports);
     WriteIfChanged(out_ / "imports.def", library + exports);
 }

@@ -179,12 +179,15 @@ void MissingModuleImport(PPCContext& ctx, uint8_t*) {
     ppc_trap(ctx, uint32_t(ctx.lr), "unimplemented import");
 }
 
-// a table of the module's library by name
-void* ModuleData(void* library, const char* name) {
+std::string g_module_library;  // SetModuleLibrary
+
+// a table of the module in its library: <table>_<module>
+void* ModuleData(void* library, const char* table, const std::string& module) {
+    std::string name = std::string(table) + "_" + module;
 #ifdef _WIN32
-    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(library), name));
+    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(library), name.c_str()));
 #else
-    return dlsym(library, name);
+    return dlsym(library, name.c_str());
 #endif
 }
 
@@ -192,10 +195,11 @@ void* OpenModule(const std::string& name) {
 #ifdef _WIN32
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(nullptr, self, MAX_PATH);
-    std::filesystem::path path = app::ExeDir() / (std::filesystem::path(self).stem().string() + "." + name + ".dll");
+    const std::string& file = g_module_library.empty() ? name : g_module_library;
+    std::filesystem::path path = app::ExeDir() / (std::filesystem::path(self).stem().string() + "." + file + ".dll");
     return LoadLibraryW(path.c_str());
 #else
-    // the headless harness: <name>.so beside its executable
+    // the headless harness: <name>.so beside its executable, one for each module
     std::error_code ec;
     std::filesystem::path self = std::filesystem::read_symlink("/proc/self/exe", ec);
     void* library = dlopen((self.parent_path() / (name + ".so")).c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -208,6 +212,8 @@ void* OpenModule(const std::string& name) {
 
 namespace dispatch {
 
+void SetModuleLibrary(const std::string& name) { g_module_library = name; }
+
 const Module* LoadModule(const std::string& name) {
     std::lock_guard<std::mutex> lock(g_host_lock);
     uint32_t count = g_module_count.load(std::memory_order_relaxed);
@@ -219,13 +225,13 @@ const Module* LoadModule(const std::string& name) {
     }
     void* library = OpenModule(name);
     if (!library) return nullptr;
-    auto* mappings = static_cast<const PPCFuncMapping*>(ModuleData(library, "PPCFuncMappings"));
-    auto* imports = static_cast<const PPCImport*>(ModuleData(library, "PPCImports"));
-    auto* bound = static_cast<PPCFunc**>(ModuleData(library, "PPCModuleImports"));
-    auto* lo = static_cast<const uint32_t*>(ModuleData(library, "PPCCodeBase"));
-    auto* hi = static_cast<const uint32_t*>(ModuleData(library, "PPCCodeEnd"));
-    auto* image = static_cast<const uint32_t*>(ModuleData(library, "PPCImageBase"));
-    auto* entry = static_cast<const uint32_t*>(ModuleData(library, "PPCEntryPoint"));
+    auto* mappings = static_cast<const PPCFuncMapping*>(ModuleData(library, "PPCFuncMappings", name));
+    auto* imports = static_cast<const PPCImport*>(ModuleData(library, "PPCImports", name));
+    auto* bound = static_cast<PPCFunc**>(ModuleData(library, "PPCModuleImports", name));
+    auto* lo = static_cast<const uint32_t*>(ModuleData(library, "PPCCodeBase", name));
+    auto* hi = static_cast<const uint32_t*>(ModuleData(library, "PPCCodeEnd", name));
+    auto* image = static_cast<const uint32_t*>(ModuleData(library, "PPCImageBase", name));
+    auto* entry = static_cast<const uint32_t*>(ModuleData(library, "PPCEntryPoint", name));
     if (!mappings || !imports || !bound || !lo || !hi || !image || !entry) {
         LOGE("dispatch: the library of module %s is not a module's ([xex] module = true)", name.c_str());
         return nullptr;
